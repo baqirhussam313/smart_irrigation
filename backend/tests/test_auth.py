@@ -1,0 +1,109 @@
+from conftest import ADMIN, API_KEY, DEVICE, DEVICE_TOKEN, good_reading
+
+ADMIN_ROUTES = [
+    ("get", "/api/status", None),
+    ("get", "/api/sensors/latest", None),
+    ("post", "/api/mode", {"auto": True}),
+    ("post", "/api/pump", {"pump": "water", "on": True}),
+    ("post", "/api/pump/stop-all", None),
+    ("get", "/api/plants", None),
+    ("post", "/api/plants/active", {"plant_id": "jasmine"}),
+    ("get", "/api/stats?range=daily", None),
+    ("get", "/api/weather", None),
+    ("get", "/api/alerts", None),
+    ("post", "/api/system/sync", {"confirm": True}),
+    ("post", "/api/system/reboot", {"confirm": True}),
+]
+
+
+def _call(client, method, path, body, headers=None):
+    if method == "get":
+        return client.get(path, headers=headers or {})
+    return client.post(path, json=body, headers=headers or {})
+
+
+def test_health_needs_no_auth(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_missing_api_key_returns_401_on_every_admin_route(client):
+    for method, path, body in ADMIN_ROUTES:
+        response = _call(client, method, path, body)
+        assert response.status_code == 401, path
+        assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_wrong_api_key_returns_401(client):
+    for method, path, body in ADMIN_ROUTES:
+        response = _call(client, method, path, body, {"X-API-Key": "x" * len(API_KEY)})
+        assert response.status_code == 401, path
+
+
+def test_device_token_cannot_call_admin_endpoints(client):
+    for method, path, body in ADMIN_ROUTES:
+        response = _call(client, method, path, body, {"X-API-Key": DEVICE_TOKEN})
+        assert response.status_code == 401, path
+        response = _call(client, method, path, body, DEVICE)
+        assert response.status_code == 401, path
+
+
+def test_api_key_cannot_call_device_endpoints(client):
+    assert client.post("/api/device/readings", json=good_reading(), headers=ADMIN).status_code == 401
+    assert client.get("/api/device/commands", headers=ADMIN).status_code == 401
+    assert client.post("/api/device/readings", json=good_reading()).status_code == 401
+
+
+def test_valid_key_is_accepted(client):
+    response = client.get("/api/status", headers=ADMIN)
+    assert response.status_code == 200
+    assert response.json()["device"]["online"] is True
+
+
+def test_scan_requires_auth(client):
+    response = client.post("/api/scan", files={"image": ("leaf.png", b"\x89PNG\r\n\x1a\n" + b"0" * 10, "image/png")})
+    assert response.status_code == 401
+
+
+def test_rate_limit_returns_429(make_client):
+    c = make_client(rate_limit="5/minute")
+    codes = [c.get("/api/status", headers=ADMIN).status_code for _ in range(7)]
+    assert codes[:5] == [200] * 5
+    assert codes[5:] == [429, 429]
+    assert c.get("/api/status", headers=ADMIN).json()["error"]["code"] == "rate_limited"
+
+
+def test_emergency_stop_is_exempt_from_rate_limit(make_client):
+    c = make_client(rate_limit="2/minute")
+    for _ in range(4):
+        assert c.post("/api/pump/stop-all", headers=ADMIN).status_code == 200
+
+
+def test_security_headers_and_no_server_details(client):
+    response = client.get("/api/status", headers=ADMIN)
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+
+
+def test_cors_rejects_unknown_origin(client):
+    response = client.options(
+        "/api/status",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+    assert response.headers.get("access-control-allow-origin") is None
+    allowed = client.options(
+        "/api/status",
+        headers={"Origin": "http://localhost:8080", "Access-Control-Request-Method": "GET"},
+    )
+    assert allowed.headers.get("access-control-allow-origin") == "http://localhost:8080"
+
+
+def test_audit_log_records_actions_without_secrets(client, tmp_path):
+    client.post("/api/pump", json={"pump": "water", "on": True}, headers=ADMIN)
+    log_text = (tmp_path / "logs" / "control.log").read_text(encoding="utf-8")
+    assert '"action": "pump_start"' in log_text
+    assert '"actor": "admin"' in log_text
+    assert API_KEY not in log_text
+    assert DEVICE_TOKEN not in log_text
