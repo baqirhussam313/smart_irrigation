@@ -102,9 +102,20 @@ class ApiService implements IrrigationApi {
   Future<Result<CommandResult>> stopAllPumps() async =>
       _parse(await _http.post('/api/pump/stop-all'), CommandResult.fromJson);
 
+  /// The backend starts with no plants and offers three templates. The app lists
+  /// the user's plants first, then the templates that have not been used yet, so
+  /// every one of them can be set as the active plant (the backend creates the
+  /// plant from the template on selection).
   @override
-  Future<Result<List<Plant>>> getPlants() async =>
-      _parseList(await _http.get('/api/plants'), Plant.fromJson);
+  Future<Result<List<Plant>>> getPlants() async {
+    final own = _parseList(await _http.get('/api/plants'), Plant.fromJson);
+    final plants = own.valueOrNull;
+    if (plants == null) return own;
+    final templates = _parseList(await _http.get('/api/plants/templates'), Plant.fromJson);
+    final used = {for (final p in plants) p.id};
+    final unused = templates.valueOrNull?.where((t) => !used.contains(t.id)) ?? const <Plant>[];
+    return Result.success([...plants, ...unused]);
+  }
 
   @override
   Future<Result<CommandResult>> setActivePlant(String plantId) async => _parse(

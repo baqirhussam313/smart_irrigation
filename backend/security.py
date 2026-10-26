@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -73,12 +74,32 @@ def require_api_key(request: Request, api_key: str | None = Security(api_key_sch
     return "admin"
 
 
-def require_device_token(request: Request, token: str | None = Security(device_token_scheme)) -> str:
-    settings: Settings = request.app.state.settings
-    if not _matches(token, settings.device_token):
+def hash_token(token: str) -> str:
+    """Device tokens are stored only as SHA-256 hashes (they are long random strings)."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def find_device_by_token(store: Any, token: str | None) -> dict | None:
+    """Return the device row that owns this token, or None. Identity comes from the token only."""
+    if not token or len(token) > 256:
+        return None
+    try:
+        token_hash = hash_token(token)
+    except UnicodeEncodeError:
+        return None
+    device = store.get_device_by_token_hash(token_hash)
+    if device is None or not secrets.compare_digest(device["token_hash"], token_hash):
+        return None
+    return device
+
+
+def require_device_token(request: Request, token: str | None = Security(device_token_scheme)) -> dict:
+    device = find_device_by_token(request.app.state.store, token)
+    if device is None:
         raise ApiError(401, "unauthorized", "رمز الجهاز مفقود أو غير صحيح.")
-    request.state.actor = "device"
-    return "device"
+    request.state.actor = f"device:{device['id']}"
+    request.state.device = device
+    return device
 
 
 def client_ip(request: Request) -> str:

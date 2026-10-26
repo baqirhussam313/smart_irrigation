@@ -38,7 +38,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         cors_origins=("http://localhost:8080",),
         rate_limit="1000/minute",
         log_file=tmp_path / "logs" / "control.log",
-        state_file=tmp_path / "data" / "state.json",
+        db_file=tmp_path / "data" / "irrigation.db",
         weather_source="mock",
         sensor_offline_seconds=120,
         sim_seed=42,
@@ -83,16 +83,25 @@ def make_client(tmp_path, clock):
     yield factory
     for client in clients:
         client.app.state.audit.close()
+        client.app.state.db.close()
         client.close()
 
 
 @pytest.fixture
 def client(make_client) -> TestClient:
-    """Real-device mode with one fresh sensor reading so the device is online."""
+    """Real-device mode, one fresh sensor reading, and Bermuda grass selected for the main zone."""
     c = make_client()
     response = c.post("/api/device/readings", json=good_reading(), headers=DEVICE)
     assert response.status_code == 200, response.text
+    select_plant(c, "bermuda")
     return c
+
+
+def select_plant(client: TestClient, plant_id: str = "bermuda", **extra):
+    """Plants start empty: pick a built-in template for the main zone."""
+    response = client.post("/api/plants/active", json={"plant_id": plant_id, **extra}, headers=ADMIN)
+    assert response.status_code == 200, response.text
+    return response
 
 
 def send_reading(client: TestClient, **overrides):

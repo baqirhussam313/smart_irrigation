@@ -111,6 +111,32 @@ void main() {
       expect(status.aiDecision.code, 'rain_postponed');
     });
 
+    test('lists the user plants first, then templates that are not used yet', () async {
+      Map<String, Object?> plant(String id, String name, {bool active = false}) => {
+            'id': id,
+            'name_ar': name,
+            'name_en': '',
+            'scientific_name': '',
+            'moisture_min': 35,
+            'moisture_target': 55,
+            'nitrogen': 40,
+            'phosphorus': 20,
+            'potassium': 30,
+            'description_ar': '',
+            'active': active,
+          };
+      final api = build(MockClient((request) async {
+        final body = request.url.path == '/api/plants'
+            ? [plant('bermuda', 'ثيل', active: true)]
+            : [plant('bermuda', 'ثيل'), plant('jasmine', 'ياس'), plant('damask_rose', 'ورد جوري')];
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+      }));
+      final plants = (await api.getPlants()).valueOrNull!;
+      expect(plants.map((p) => p.id), ['bermuda', 'jasmine', 'damask_rose']);
+      expect(plants.first.active, isTrue);
+      expect(plants.skip(1).any((p) => p.active), isFalse);
+    });
+
     test('returns a refusal with the Arabic reason on 409', () async {
       final api = build(MockClient((_) async => http.Response.bytes(
             utf8.encode(jsonEncode({
@@ -206,6 +232,16 @@ void main() {
       expect((await api.setPump(PumpType.water, true)).errorOrNull?.code, 'device_offline');
       clock.advance(10);
       expect((await api.setPump(PumpType.water, true)).isSuccess, isTrue);
+    });
+
+    test('dashboard water saved uses the same calculation as the statistics', () async {
+      await api.setPump(PumpType.water, true);
+      clock.advance(120);
+      await api.setPump(PumpType.water, false);
+      final status = (await api.getStatus()).valueOrNull!;
+      final weekly = (await api.getStats(StatsRange.weekly)).valueOrNull!;
+      expect(status.waterSavedLiters, weekly.waterSavedLiters);
+      expect(status.waterSavedLiters, greaterThan(0));
     });
 
     test('stats return 7 daily and 8 weekly points', () async {

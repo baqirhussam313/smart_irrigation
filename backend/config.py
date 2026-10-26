@@ -80,7 +80,7 @@ class Settings:
     cors_origins: tuple[str, ...] = ("http://localhost:8080",)
     rate_limit: str = "60/minute"
     log_file: Path = field(default_factory=lambda: BASE_DIR / "logs" / "control.log")
-    state_file: Path = field(default_factory=lambda: BASE_DIR / "data" / "state.json")
+    db_file: Path = field(default_factory=lambda: BASE_DIR / "data" / "irrigation.db")
     latitude: float = 33.3152
     longitude: float = 44.3661
     weather_source: WeatherSource = "open-meteo"
@@ -135,7 +135,7 @@ class Settings:
             cors_origins=origins,
             rate_limit=os.getenv("RATE_LIMIT", "60/minute").strip(),
             log_file=_resolve_path(os.getenv("LOG_FILE"), BASE_DIR / "logs" / "control.log"),
-            state_file=_resolve_path(os.getenv("STATE_FILE"), BASE_DIR / "data" / "state.json"),
+            db_file=_resolve_path(os.getenv("DB_FILE"), BASE_DIR / "data" / "irrigation.db"),
             latitude=_env_float("LATITUDE", 33.3152),
             longitude=_env_float("LONGITUDE", 44.3661),
             weather_source=os.getenv("WEATHER_SOURCE", "open-meteo").strip().lower(),  # type: ignore[arg-type]

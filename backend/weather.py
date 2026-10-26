@@ -65,6 +65,8 @@ def parse_open_meteo(payload: dict) -> dict:
     hourly = payload.get("hourly") or {}
     probabilities = [p for p in (hourly.get("precipitation_probability") or [])[:RAIN_LOOKAHEAD_HOURS] if p is not None]
     code = current.get("weather_code")
+    et0_values = (payload.get("daily") or {}).get("et0_fao_evapotranspiration") or []
+    et0 = et0_values[0] if et0_values and et0_values[0] is not None else None
     return {
         "available": True,
         "temperature": current.get("temperature_2m"),
@@ -73,6 +75,7 @@ def parse_open_meteo(payload: dict) -> dict:
         "weather_code": int(code) if code is not None else None,
         "condition_ar": condition_ar(int(code) if code is not None else None),
         "rain_probability": int(max(probabilities)) if probabilities else 0,
+        "et0_mm": float(et0) if et0 is not None else None,
     }
 
 
@@ -92,6 +95,7 @@ class WeatherService:
             "longitude": self.settings.longitude,
             "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
             "hourly": "precipitation_probability",
+            "daily": "et0_fao_evapotranspiration",
             "forecast_hours": RAIN_LOOKAHEAD_HOURS,
             "timezone": "auto",
         }
@@ -109,6 +113,7 @@ class WeatherService:
             "weather_code": 1,
             "condition_ar": condition_ar(1),
             "rain_probability": 10,
+            "et0_mm": 6.0,
         }
 
     def _is_fresh(self, now: datetime) -> bool:
@@ -143,6 +148,7 @@ class WeatherService:
                 "weather_code": None,
                 "condition_ar": condition_ar(None),
                 "rain_probability": None,
+                "et0_mm": None,
             }
             source, stale = "unavailable", True
         else:

@@ -25,11 +25,13 @@ smart_irrigation/
 │   ├── models.py        pydantic schemas (strict validation)
 │   ├── security.py      API key / device token, rate limit, headers, audit log
 │   ├── rules.py         plant profiles, pump safety, AI rules, anomaly rules
-│   ├── controller.py    system state and control loop
+│   ├── controller.py    zones, devices, pumps, alerts, AI decisions, control loop
+│   ├── db.py, store.py  SQLite schema and data access (all state lives here)
+│   ├── water.py         daily water need from ET0, Kc, area and efficiency
 │   ├── mock_device.py   simulated sensors and anomaly scenarios
-│   ├── weather.py       Open-Meteo client with 15 min cache
+│   ├── weather.py       Open-Meteo client (weather + ET0) with 15 min cache
 │   ├── scanner.py       leaf-disease classifier interface + mock model
-│   ├── stats.py         water / fertilizer accounting
+│   ├── stats.py         statistics and the single water-saved calculation
 │   └── tests/           pytest suite
 └── docs/                this file and API.md
 ```
@@ -59,7 +61,8 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 | Variable | Purpose |
 |---|---|
 | `API_KEY` | Key the app sends in `X-API-Key`. Enter it once in the app's Settings. |
-| `DEVICE_TOKEN` | Key the microcontroller sends in `X-Device-Token`. It cannot call app endpoints. |
+| `DEVICE_TOKEN` | Token of the built-in main device. Other devices get their own token from `POST /api/devices`. It cannot call app endpoints. |
+| `DB_FILE` | SQLite database (default `data/irrigation.db`). Back this file up. |
 | `DEVICE_MODE` | `mock` (simulated sensors) or `real` (readings from the device). |
 | `CORS_ORIGINS` | Allowed browser origins, comma-separated. `*` is refused. |
 | `SIMULATE_ANOMALY` | Mock scenario at startup: `none`, `leak`, `pump_failure`, `offline`, `out_of_range`, `low_battery`, `rain`, `random`. |
@@ -76,6 +79,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --no-server-header
 - Health check: `http://localhost:8000/health`
 - Interactive docs: `http://localhost:8000/docs` (set `ENABLE_DOCS=false` in production)
 - Control log: `backend/logs/control.log` (one JSON line per action: who, what, when, result; no secrets)
+- Data: `backend/data/irrigation.db` (SQLite). Zones, devices, plants, pumps, sensors, readings, alerts, AI decisions and daily statistics survive restarts.
 
 Tests:
 
@@ -101,6 +105,38 @@ works with no backend at all.
 > **Windows:** building with plugins needs symlink support. Enable
 > *Settings → System → For developers → Developer Mode* once
 > (`start ms-settings:developers`).
+
+## 2b. Zones, devices and plants (multi-zone)
+
+A fresh database contains one **main zone** with one simulated or `DEVICE_TOKEN` device, one sensor and a water and a fertilizer pump, so the single-garden flow above works unchanged. To add another irrigated area:
+
+```bash
+KEY=<API_KEY>; H="X-API-Key: $KEY"; J="Content-Type: application/json"
+
+# 1. register the microcontroller: the response holds device_id, sensor_ids and a one-time token
+curl -s -H "$H" -H "$J" -d '{"name":"north field"}' localhost:8000/api/devices
+
+# 2. add its pump (flow_lpm is optional; leave it out until you have measured it)
+curl -s -H "$H" -H "$J" -d '{"device_id":"dev_xxx","kind":"water"}' localhost:8000/api/pumps
+
+# 3. create a plant: Kc is required, say where it comes from
+curl -s -H "$H" -H "$J" -d '{"name_ar":"ثيل","kc":0.85,"kc_source_note":"FAO-56","template_id":"bermuda"}' localhost:8000/api/plants
+
+# 4. create the zone from the sensor, the pump and the plant
+curl -s -H "$H" -H "$J" -d '{"name":"north","plant_id":"p_xxx","sensor_ids":[2],"pump_ids":[3],"area_m2":120}' localhost:8000/api/zones
+
+# 5. read the zone's daily water need, per-zone statistics and the overview
+curl -s -H "$H" localhost:8000/api/zones/2/water-need
+curl -s -H "$H" "localhost:8000/api/zones/2/stats?range=daily"
+curl -s -H "$H" "localhost:8000/api/summary?range=weekly"
+```
+
+On the device, send readings with `X-Device-Token: <token>` to `POST /api/device/readings` and poll `GET /api/device/commands`. See [API.md](API.md).
+
+- **Plants start empty.** `GET /api/plants/templates` lists three templates (ثيل، ياس، ورد جوري). Selecting a template for a zone creates the plant without a Kc; set it with `PATCH /api/plants/{id}` before relying on the water-need figure.
+- **Water need** = `area_m2 × ET0 × Kc ÷ efficiency`. ET0 is Open-Meteo's `et0_fao_evapotranspiration`; efficiency is set per zone (drip 0.9, sprinkler 0.75, surface 0.6). If the area is 0 or Kc is missing the answer is `null` with an Arabic warning, never a guess.
+- **Pump flow:** `flow_lpm` is empty by default. Until you set it (`PATCH /api/pumps/{id}`), volumes are marked *estimated* in statistics and summaries.
+- Each zone runs its own AI decisions, statistics and alerts. The two-dimensional map and the 3D view are not part of this phase.
 
 ## 3. Switching mock / real
 
@@ -157,7 +193,9 @@ too. Put the backend behind HTTPS (reverse proxy) for release.
 | Anomaly detection (leak, pump failure, offline, out of range, low battery) | **Real** | Rules on live data; scenarios are simulated |
 | Weather | **Real** | Open-Meteo through the backend, cached 15 min (`WEATHER_SOURCE=mock` for offline) |
 | Leaf disease diagnosis | **Mocked** | `MockLeafClassifier`, deterministic per image; swap in a CV model implementing `LeafDiseaseClassifier` |
-| Historical statistics before the server started | **Mocked** | 8 weeks of seeded history in mock mode; live usage is real |
+| Historical statistics before the server started | **Mocked** | 8 weeks of seeded history for the main zone in mock mode (marked estimated); live usage is real |
+| Zones, device registration, plants, water need (ET0 × Kc), per-zone statistics | **Real** | Stored in SQLite; ET0 comes from Open-Meteo |
+| Pump flow volumes | **Estimated** until `flow_lpm` is set | Assumed 12 L/min (water) and 0.5 L/min (fertilizer) |
 | Authentication, rate limit, validation, audit log | **Real** | |
 | Local notifications, PDF report, image picker | **Real** | |
 | App "mock mode" | **Mocked** | Full in-app simulation using the same safety numbers |
@@ -181,8 +219,9 @@ The "water saved" counter compares actual use with a fixed schedule of
 
 ## 7. Known limitations
 
-- Backend state (pump counters, alerts, statistics) is in memory. Only mode, active plant and weather sync survive a restart (`backend/data/state.json`).
-- The rate limiter and state are per process: run uvicorn with one worker.
+- A pump that was running when the server stopped is stopped on restart (`server_restart`) rather than resumed. The mock simulation itself restarts from its default values.
+- Zones, devices, pumps and sensors can be created and edited but not deleted through the API yet.
+- The rate limiter and the pump safety engine are per process: run uvicorn with one worker.
 - The leaf scanner returns mock results until a real model is plugged in.
 - The device must enforce `*_remaining_seconds` locally as a hard stop in case it loses contact with the server.
 - Upload size is checked from `Content-Length` and while reading the file. A reverse proxy should also cap request bodies.

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import rules
-from conftest import ADMIN, FakeClock, make_settings
+from conftest import ADMIN, FakeClock, make_settings, select_plant
 from mock_device import MockDevice
 from weather import WeatherService, parse_open_meteo
 
@@ -77,6 +77,7 @@ def test_mock_scenarios():
 
 def test_mock_mode_end_to_end(make_client, clock):
     c = make_client(device_mode="mock")
+    select_plant(c, "bermuda")  # plants start empty, the soil score needs one
     status = c.get("/api/status", headers=ADMIN).json()
     assert status["mode"] == "mock" and status["device"]["online"] is True
     assert c.get("/api/sensors/latest", headers=ADMIN).status_code == 200
@@ -113,6 +114,7 @@ def test_mock_offline_scenario(make_client, clock):
 
 def test_mock_rain_scenario_postpones(make_client, clock):
     c = make_client(device_mode="mock")
+    select_plant(c, "bermuda")
     c.app.state.controller.device.state.moisture = 30
     c.post("/api/mock/scenario", json={"scenario": "rain"}, headers=ADMIN)
     c.post("/api/mode", json={"auto": True}, headers=ADMIN)

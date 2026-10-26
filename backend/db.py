@@ -1,0 +1,227 @@
+"""SQLite connection, schema and a small thread-safe query helper.
+
+One connection is shared by all request threads. Every statement runs under an
+RLock, and `transaction()` groups many statements into a single commit (nested
+calls join the outer transaction).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+SCHEMA_VERSION = 1
+
+SCHEMA_V1 = """
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE devices (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    token_hash     TEXT NOT NULL UNIQUE,
+    simulated      INTEGER NOT NULL DEFAULT 0,
+    is_legacy      INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    last_seen      TEXT,
+    wifi_rssi      INTEGER,
+    reboot_until   TEXT,
+    pending_reboot INTEGER NOT NULL DEFAULT 0,
+    pending_sync   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE plants (
+    id               TEXT PRIMARY KEY,
+    name_ar          TEXT NOT NULL,
+    name_en          TEXT NOT NULL DEFAULT '',
+    scientific_name  TEXT NOT NULL DEFAULT '',
+    kc               REAL CHECK (kc IS NULL OR (kc > 0 AND kc <= 1.5)),
+    kc_source_note   TEXT,
+    moisture_min     REAL NOT NULL,
+    moisture_target  REAL NOT NULL,
+    nitrogen         REAL NOT NULL,
+    phosphorus       REAL NOT NULL,
+    potassium        REAL NOT NULL,
+    description_ar   TEXT NOT NULL DEFAULT '',
+    template_id      TEXT,
+    created_at       TEXT NOT NULL
+);
+
+CREATE TABLE zones (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                  TEXT NOT NULL UNIQUE,
+    plant_id              TEXT REFERENCES plants(id),
+    area_m2               REAL NOT NULL DEFAULT 0 CHECK (area_m2 >= 0),
+    irrigation_type       TEXT NOT NULL DEFAULT 'drip',
+    irrigation_efficiency REAL NOT NULL DEFAULT 0.9 CHECK (irrigation_efficiency > 0 AND irrigation_efficiency <= 1),
+    baseline_daily_liters REAL NOT NULL DEFAULT 240 CHECK (baseline_daily_liters >= 0),
+    auto_mode             INTEGER NOT NULL DEFAULT 0,
+    created_at            TEXT NOT NULL
+);
+
+CREATE TABLE sensors (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id       TEXT NOT NULL REFERENCES devices(id),
+    zone_id         INTEGER REFERENCES zones(id),
+    name            TEXT NOT NULL,
+    last_reading_id INTEGER,
+    last_seen       TEXT,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE pumps (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id          TEXT NOT NULL REFERENCES devices(id),
+    zone_id            INTEGER REFERENCES zones(id),
+    kind               TEXT NOT NULL CHECK (kind IN ('water', 'fertilizer')),
+    name               TEXT NOT NULL,
+    flow_lpm           REAL CHECK (flow_lpm IS NULL OR flow_lpm > 0),
+    running            INTEGER NOT NULL DEFAULT 0,
+    started_at         TEXT,
+    deadline           TEXT,
+    deadline_reason    TEXT NOT NULL DEFAULT 'max_runtime',
+    accounted_until    TEXT,
+    last_stopped_at    TEXT,
+    last_stop_reason   TEXT,
+    daily_used_liters  REAL NOT NULL DEFAULT 0,
+    day                TEXT,
+    started_by         TEXT,
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE readings (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    sensor_id        INTEGER NOT NULL REFERENCES sensors(id),
+    device_id        TEXT NOT NULL,
+    zone_id          INTEGER,
+    ts               TEXT NOT NULL,
+    moisture         REAL NOT NULL,
+    nitrogen         REAL NOT NULL,
+    phosphorus       REAL NOT NULL,
+    potassium        REAL NOT NULL,
+    soil_temperature REAL,
+    reservoir_level  REAL,
+    battery          REAL,
+    wifi_rssi        INTEGER
+);
+CREATE INDEX idx_readings_sensor ON readings(sensor_id, id);
+CREATE INDEX idx_readings_ts ON readings(ts);
+
+CREATE TABLE alerts (
+    id           TEXT PRIMARY KEY,
+    zone_id      INTEGER,
+    type         TEXT NOT NULL,
+    severity     TEXT NOT NULL,
+    message_ar   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    active       INTEGER NOT NULL DEFAULT 1,
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    resolved_at  TEXT
+);
+CREATE INDEX idx_alerts_lookup ON alerts(zone_id, type, active);
+
+CREATE TABLE decisions (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone_id           INTEGER NOT NULL REFERENCES zones(id),
+    ts                TEXT NOT NULL,
+    code              TEXT NOT NULL,
+    text_ar           TEXT NOT NULL,
+    water_action      INTEGER,
+    fertilizer_action INTEGER
+);
+CREATE INDEX idx_decisions_zone ON decisions(zone_id, id);
+
+CREATE TABLE daily_stats (
+    zone_id           INTEGER NOT NULL REFERENCES zones(id),
+    day               TEXT NOT NULL,
+    water_liters      REAL NOT NULL DEFAULT 0,
+    fertilizer_liters REAL NOT NULL DEFAULT 0,
+    volume_estimated  INTEGER NOT NULL DEFAULT 0,
+    moisture_sum      REAL NOT NULL DEFAULT 0,
+    nitrogen_sum      REAL NOT NULL DEFAULT 0,
+    phosphorus_sum    REAL NOT NULL DEFAULT 0,
+    potassium_sum     REAL NOT NULL DEFAULT 0,
+    samples           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (zone_id, day)
+);
+"""
+
+
+class Database:
+    def __init__(self, path: Path | str) -> None:
+        self.path = str(path)
+        self.in_memory = self.path == ":memory:"
+        if not self.in_memory:
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._depth = 0
+        self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=15)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        if not self.in_memory:
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.execute("PRAGMA synchronous = NORMAL")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        with self._lock:
+            version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError("database was created by a newer version of the backend")
+            if version == 0:
+                self._conn.executescript("BEGIN;" + SCHEMA_V1 + f"PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        with self._lock:
+            outer = self._depth == 0
+            if outer:
+                self._conn.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                self._depth -= 1
+                if outer:
+                    self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._depth -= 1
+                if outer:
+                    self._conn.execute("COMMIT")
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """Run a write statement and return the number of affected rows."""
+        with self._lock:
+            return self._conn.execute(sql, params).rowcount
+
+    def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """Run an INSERT and return the new row id."""
+        with self._lock:
+            return int(self._conn.execute(sql, params).lastrowid or 0)
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict]:
+        with self._lock:
+            return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
+
+    def query_one(self, sql: str, params: Sequence[Any] = ()) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row else None
+
+    def table_names(self) -> set[str]:
+        rows = self.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        return {row["name"] for row in rows}
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass

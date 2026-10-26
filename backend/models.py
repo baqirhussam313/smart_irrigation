@@ -5,29 +5,34 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 PumpName = Literal["water", "fertilizer"]
 AlertType = Literal["pipe_leak", "pump_failure", "sensor_offline", "low_battery", "sensor_out_of_range"]
 AlertSeverity = Literal["info", "warning", "critical"]
 StatsRange = Literal["daily", "weekly"]
 Scenario = Literal["none", "leak", "pump_failure", "offline", "out_of_range", "low_battery", "rain", "random"]
+IrrigationType = Literal["drip", "sprinkler", "surface"]
 
 # Physical limits of the sensors used in the project (capacitive moisture + RS485 NPK probe).
 MOISTURE_MIN, MOISTURE_MAX = 0.0, 100.0
 NPK_MIN, NPK_MAX = 0.0, 1999.0  # mg/kg, the measuring range of common soil NPK probes
 SOIL_TEMP_MIN, SOIL_TEMP_MAX = -20.0, 70.0
+KC_MIN, KC_MAX = 0.05, 1.5  # crop coefficient range (FAO-56 tables stay inside it)
+MAX_AREA_M2 = 1_000_000.0
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
 
 
-# ---------------------------------------------------------------- inbound
+# ---------------------------------------------------------------- inbound: device
 
 
 class SensorReadingIn(StrictModel):
-    device_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    # The device is identified by its token, never by this field (kept for older firmware).
+    device_id: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    sensor_id: int | None = Field(default=None, ge=1, description="Defaults to the device's first sensor")
     moisture: float = Field(ge=MOISTURE_MIN, le=MOISTURE_MAX, description="Soil moisture %")
     nitrogen: float = Field(ge=NPK_MIN, le=NPK_MAX, description="mg/kg")
     phosphorus: float = Field(ge=NPK_MIN, le=NPK_MAX, description="mg/kg")
@@ -38,21 +43,33 @@ class SensorReadingIn(StrictModel):
     wifi_rssi: int | None = Field(default=None, ge=-120, le=0, description="dBm")
 
 
+# ---------------------------------------------------------------- inbound: app
+
+
 class ModeRequest(StrictModel):
     auto: StrictBool
+    zone_id: int | None = Field(default=None, ge=1)
 
 
 class PumpRequest(StrictModel):
     pump: PumpName
     on: StrictBool
+    zone_id: int | None = Field(default=None, ge=1)
+    pump_id: int | None = Field(default=None, ge=1, description="Required when the zone has several pumps of one kind")
 
 
 class ActivePlantRequest(StrictModel):
     plant_id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    zone_id: int | None = Field(default=None, ge=1)
 
 
 class ConfirmRequest(StrictModel):
     confirm: StrictBool
+
+
+class RebootRequest(StrictModel):
+    confirm: StrictBool
+    device_id: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
 
 
 class WeatherSettingsRequest(StrictModel):
@@ -61,6 +78,100 @@ class WeatherSettingsRequest(StrictModel):
 
 class ScenarioRequest(StrictModel):
     scenario: Scenario
+    zone_id: int | None = Field(default=None, ge=1)
+
+
+class DeviceCreate(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+    simulated: bool | None = Field(default=None, description="Mock mode only; defaults to true there")
+
+
+class SensorCreate(StrictModel):
+    device_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    name: str = Field(min_length=1, max_length=80)
+    zone_id: int | None = Field(default=None, ge=1)
+
+
+class PumpCreate(StrictModel):
+    device_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    kind: PumpName
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    flow_lpm: float | None = Field(default=None, gt=0, le=1000, description="Measured flow in litres/minute")
+    zone_id: int | None = Field(default=None, ge=1)
+
+
+class PumpUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    flow_lpm: float | None = Field(default=None, gt=0, le=1000)
+    zone_id: int | None = Field(default=None, ge=1)
+
+
+class ZoneCreate(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+    plant_id: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    sensor_ids: list[int] = Field(default_factory=list, max_length=50)
+    pump_ids: list[int] = Field(default_factory=list, max_length=50)
+    area_m2: float = Field(default=0.0, ge=0, le=MAX_AREA_M2)
+    irrigation_type: IrrigationType = "drip"
+    irrigation_efficiency: float | None = Field(default=None, ge=0.2, le=1.0, description="Defaults from irrigation_type")
+    baseline_daily_liters: float = Field(default=240.0, ge=0, le=MAX_AREA_M2)
+
+
+class ZoneUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    plant_id: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    sensor_ids: list[int] | None = Field(default=None, max_length=50)
+    pump_ids: list[int] | None = Field(default=None, max_length=50)
+    area_m2: float | None = Field(default=None, ge=0, le=MAX_AREA_M2)
+    irrigation_type: IrrigationType | None = None
+    irrigation_efficiency: float | None = Field(default=None, ge=0.2, le=1.0)
+    baseline_daily_liters: float | None = Field(default=None, ge=0, le=MAX_AREA_M2)
+
+
+class PlantCreate(StrictModel):
+    """Create a plant from a template and/or explicit values. Kc is always required."""
+
+    name_ar: str = Field(min_length=1, max_length=80)
+    name_en: str = Field(default="", max_length=80)
+    scientific_name: str = Field(default="", max_length=120)
+    kc: float = Field(ge=KC_MIN, le=KC_MAX, description="Crop coefficient (required)")
+    kc_source_note: str | None = Field(default=None, max_length=300, description="Where the Kc value comes from")
+    template_id: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    description_ar: str | None = Field(default=None, max_length=500)
+    moisture_min: float | None = Field(default=None, ge=0, le=100)
+    moisture_target: float | None = Field(default=None, ge=0, le=100)
+    nitrogen: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
+    phosphorus: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
+    potassium: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
+
+    @model_validator(mode="after")
+    def _values_or_template(self) -> "PlantCreate":
+        if self.template_id is None:
+            missing = [
+                name
+                for name in ("moisture_min", "moisture_target", "nitrogen", "phosphorus", "potassium")
+                if getattr(self, name) is None
+            ]
+            if missing:
+                raise ValueError(f"choose a template_id or provide: {', '.join(missing)}")
+        if (
+            self.moisture_min is not None
+            and self.moisture_target is not None
+            and self.moisture_min >= self.moisture_target
+        ):
+            raise ValueError("moisture_min must be lower than moisture_target")
+        return self
+
+
+class PlantUpdate(StrictModel):
+    kc: float | None = Field(default=None, ge=KC_MIN, le=KC_MAX)
+    kc_source_note: str | None = Field(default=None, max_length=300)
+    name_ar: str | None = Field(default=None, min_length=1, max_length=80)
+    moisture_min: float | None = Field(default=None, ge=0, le=100)
+    moisture_target: float | None = Field(default=None, ge=0, le=100)
+    nitrogen: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
+    phosphorus: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
+    potassium: float | None = Field(default=None, ge=NPK_MIN, le=NPK_MAX)
 
 
 # ---------------------------------------------------------------- outbound
@@ -68,6 +179,8 @@ class ScenarioRequest(StrictModel):
 
 class SensorReading(BaseModel):
     device_id: str
+    zone_id: int | None = None
+    sensor_ids: list[int] = []
     moisture: float
     nitrogen: float
     phosphorus: float
@@ -81,6 +194,8 @@ class SensorReading(BaseModel):
 
 class PumpStatus(BaseModel):
     pump: PumpName
+    pump_id: int | None = None
+    name: str | None = None
     running: bool
     started_at: datetime | None
     run_seconds: int
@@ -91,6 +206,8 @@ class PumpStatus(BaseModel):
     daily_used_liters: float
     daily_cap_liters: float
     flow_liters_per_minute: float
+    flow_lpm: float | None = None
+    flow_estimated: bool = False
     last_stop_reason: str | None
 
 
@@ -112,12 +229,17 @@ class DeviceStatus(BaseModel):
 
 class StatusResponse(BaseModel):
     mode: Literal["mock", "real"]
+    zone_id: int | None = None
+    zone_name: str | None = None
     auto_mode: bool
     weather_sync: bool
-    active_plant_id: str
+    active_plant_id: str | None
     device: DeviceStatus
     pumps: dict[str, PumpStatus]
+    pump_list: list[PumpStatus] = []
     water_saved_liters: float
+    water_saved_range: StatsRange = "weekly"
+    volumes_estimated: bool = False
     baseline_daily_liters: float
     ai_decision: AiDecision
     active_alerts: int
@@ -130,6 +252,9 @@ class Plant(BaseModel):
     name_ar: str
     name_en: str
     scientific_name: str
+    kc: float | None = None
+    kc_source_note: str | None = None
+    template_id: str | None = None
     moisture_min: float
     moisture_target: float
     nitrogen: float
@@ -139,6 +264,22 @@ class Plant(BaseModel):
     active: bool
 
 
+class PlantTemplate(BaseModel):
+    id: str
+    name_ar: str
+    name_en: str
+    scientific_name: str
+    moisture_min: float
+    moisture_target: float
+    nitrogen: float
+    phosphorus: float
+    potassium: float
+    description_ar: str
+    template: Literal[True] = True
+    instantiated: bool
+    active: bool = False
+
+
 class StatsPoint(BaseModel):
     label: str
     start_date: str
@@ -146,6 +287,7 @@ class StatsPoint(BaseModel):
     water_liters: float
     fertilizer_liters: float
     baseline_liters: float
+    estimated: bool = False
 
 
 class FertilizerSummary(BaseModel):
@@ -166,14 +308,42 @@ class SoilSummary(BaseModel):
 
 class StatsResponse(BaseModel):
     range: StatsRange
+    zone_id: int | None = None
     unit: Literal["L"] = "L"
     points: list[StatsPoint]
     total_water_liters: float
     baseline_liters: float
     water_saved_liters: float
+    volumes_estimated: bool = False
+    estimated_note_ar: str | None = None
     fertilizer: FertilizerSummary
     soil: SoilSummary
-    active_plant_id: str
+    active_plant_id: str | None
+    generated_at: datetime
+
+
+class ZoneSummaryItem(BaseModel):
+    zone_id: int
+    name: str
+    plant_id: str | None
+    water_liters: float
+    fertilizer_liters: float
+    nitrogen_g: float
+    phosphorus_g: float
+    potassium_g: float
+    baseline_liters: float
+    water_saved_liters: float
+    volumes_estimated: bool
+
+
+class SummaryResponse(BaseModel):
+    range: StatsRange
+    zones: list[ZoneSummaryItem]
+    total_water_liters: float
+    total_fertilizer_liters: float
+    total_water_saved_liters: float
+    volumes_estimated: bool
+    estimated_note_ar: str | None = None
     generated_at: datetime
 
 
@@ -185,14 +355,37 @@ class WeatherInfo(BaseModel):
     weather_code: int | None
     condition_ar: str
     rain_probability: int | None
+    et0_mm: float | None = None
     source: str
     stale: bool
     fetched_at: datetime | None
     ai_decision: str
 
 
+class WaterWarning(BaseModel):
+    code: str
+    message_ar: str
+
+
+class WaterNeed(BaseModel):
+    zone_id: int
+    zone_name: str
+    plant_id: str | None
+    area_m2: float
+    et0_mm: float | None
+    kc: float | None
+    kc_source_note: str | None
+    irrigation_efficiency: float
+    irrigation_type: str
+    daily_liters: float | None
+    formula: str = "daily_liters = area_m2 * ET0 * Kc / irrigation_efficiency"
+    warnings: list[WaterWarning]
+    generated_at: datetime
+
+
 class Alert(BaseModel):
     id: str
+    zone_id: int | None = None
     type: AlertType
     severity: AlertSeverity
     message_ar: str
@@ -223,11 +416,67 @@ class CommandResult(BaseModel):
     status: StatusResponse
 
 
+class DeviceInfo(BaseModel):
+    device_id: str
+    name: str
+    simulated: bool
+    online: bool
+    last_seen: datetime | None
+    created_at: datetime
+    sensor_ids: list[int]
+    pump_ids: list[int]
+
+
+class DeviceCreated(DeviceInfo):
+    token: str = Field(description="Shown once. Store it on the device; the server keeps only a hash.")
+
+
+class SensorInfo(BaseModel):
+    sensor_id: int
+    device_id: str
+    zone_id: int | None
+    name: str
+    last_seen: datetime | None
+
+
+class PumpInfo(BaseModel):
+    pump_id: int
+    device_id: str
+    zone_id: int | None
+    kind: PumpName
+    name: str
+    flow_lpm: float | None
+    flow_estimated: bool
+    running: bool
+
+
+class ZoneInfo(BaseModel):
+    zone_id: int
+    name: str
+    plant_id: str | None
+    sensor_ids: list[int]
+    pump_ids: list[int]
+    area_m2: float
+    irrigation_type: str
+    irrigation_efficiency: float
+    baseline_daily_liters: float
+    auto_mode: bool
+    created_at: datetime
+
+
+class PumpCommand(BaseModel):
+    pump_id: int
+    kind: PumpName
+    on: bool
+    remaining_seconds: int
+
+
 class DeviceCommands(BaseModel):
     water: bool
     fertilizer: bool
     water_remaining_seconds: int
     fertilizer_remaining_seconds: int
+    pumps: list[PumpCommand] = []
     reboot: bool
     sync: bool
     server_time: datetime
@@ -235,6 +484,7 @@ class DeviceCommands(BaseModel):
 
 class IngestResult(BaseModel):
     accepted: bool
+    sensor_id: int
     commands: DeviceCommands
 
 

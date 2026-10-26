@@ -1,53 +1,56 @@
-"""SystemController: the single owner of device, pump, alert and stats state.
+"""SystemController: zones, devices, pumps, alerts and decisions, persisted in SQLite.
 
-All mutations happen under one lock. tick() advances time: pump accounting and
-auto-stop, the mock simulation, anomaly detection and (in auto mode) the AI engine.
+SQLite is the source of truth. The only things kept in memory are the pump safety
+engine (loaded from, and written back to, the pumps table on every change), the
+mock simulations and short-lived leak-detection baselines.
+
+All mutations happen under one lock. tick() advances time for every zone:
+pump accounting and auto-stop, the mock simulation, anomaly detection and, in
+auto mode, each zone's own AI decision.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import random
+import secrets
 import threading
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, timedelta
-from pathlib import Path
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from pydantic import ValidationError
 
 import rules
 from config import Settings
+from db import Database
 from mock_device import MockDevice
-from models import SensorReadingIn
-from security import AuditLogger
-from stats import StatsStore, day_fraction
+from models import PlantCreate, PlantUpdate, PumpCreate, PumpUpdate, SensorCreate, SensorReadingIn, ZoneCreate, ZoneUpdate
+from security import ApiError, AuditLogger, hash_token
+from stats import day_fraction, generate_history, summarize, window_start
+from store import Store, iso, parse_dt
+from water import DEFAULT_IRRIGATION_TYPE, IRRIGATION_EFFICIENCY_DEFAULTS, compute_water_need
 from weather import WeatherService
 
 logger = logging.getLogger("smart_irrigation.controller")
 
 Clock = Callable[[], datetime]
+
 REBOOT_SECONDS = 8
 AI_MESSAGE_HOLD_SECONDS = 60
+DECISION_LOG_INTERVAL_SECONDS = 60
+READING_RETENTION_DAYS = 14
+HISTORY_RETENTION_DAYS = 30
+PRUNE_INTERVAL_SECONDS = 3600
+LEGACY_DEVICE_ID = "dev_default"
+DEFAULT_ZONE_NAME = "الحديقة الرئيسية"
 _PASSIVE_AI_CODES = {"moisture_ok", "irrigating"}
-
-
-@dataclass
-class AlertRecord:
-    id: str
-    type: str
-    severity: str
-    message_ar: str
-    created_at: datetime
-    updated_at: datetime
-    active: bool = True
-    acknowledged: bool = False
-    resolved_at: datetime | None = None
-
-    def to_dict(self) -> dict:
-        return dict(self.__dict__)
+_KIND_AR = {"water": "مضخة المياه", "fertilizer": "مضخة السماد"}
+ESTIMATED_NOTE_AR = (
+    "الأحجام تقديرية لأن معدل تدفق المضخة (flow_lpm) غير مضبوط. أدخل التدفق المقاس في إعدادات المضخة."
+)
+NO_AI_YET_TEXT = "الري التلقائي متوقف. يمكنك تفعيله من الشاشة الرئيسية."
 
 
 @dataclass(frozen=True)
@@ -56,503 +59,1191 @@ class CommandOutcome:
     code: str
     message_ar: str
     retry_after_seconds: int | None = None
+    status: int = 409  # HTTP status used when ok is False
 
 
 class SystemController:
-    def __init__(self, settings: Settings, clock: Clock, weather: WeatherService, audit: AuditLogger) -> None:
+    def __init__(
+        self, settings: Settings, clock: Clock, weather: WeatherService, audit: AuditLogger, db: Database
+    ) -> None:
         self.settings = settings
         self.clock = clock
         self.weather = weather
         self.audit = audit
+        self.db = db
+        self.store = Store(db)
         self.lock = threading.RLock()
-        self.safety = rules.PumpSafetyController(settings.tz_offset_hours)
-        self.stats = StatsStore()
-        self.alerts: list[AlertRecord] = []
+        self.mock = settings.device_mode == "mock"
         self.rng = random.Random(settings.sim_seed)
+        self.safety = rules.PumpSafetyController(settings.tz_offset_hours, specs={})
+        self.sims: dict[int, MockDevice] = {}
+        self.scenario = settings.simulate_anomaly
+        self._run_baselines: dict[int, rules.RunBaseline] = {}
+        self._ai_state: dict[int, dict] = {}
+        self._last_tick = clock()
+        self._last_prune = self._last_tick
 
-        self.auto_mode = False
-        self.active_plant_id = rules.DEFAULT_PLANT_ID
-        self.weather_sync = True
-        self._load_state()
-
-        self.latest: dict | None = None
-        self.last_seen: datetime | None = None
-        self.ai_text = "الري التلقائي متوقف. يمكنك تفعيله من الشاشة الرئيسية."
-        self.ai_code = "auto_off"
-        self.ai_at: datetime | None = None
-        self.pending_reboot = False
-        self.pending_sync = False
-        self.real_reboot_until: datetime | None = None
-        self._run_baselines: dict[str, rules.RunBaseline] = {}
-
-        now = self.clock()
-        self._last_tick = now
-        self.device: MockDevice | None = None
-        if settings.device_mode == "mock":
-            self.device = MockDevice(self.rng, settings.simulate_anomaly)
-            self.stats.seed_history(self.safety.local_day(now), self.rng)
+        with self.lock, self.db.transaction():
+            self._bootstrap()
+            self.weather_sync = self.store.meta_get("weather_sync", "1") == "1"
+            self._load_pumps()
+            if self.mock:
+                self._step_simulations(self._last_tick, 0.0, rules.SafetyUpdate())
             self._apply_rain_override()
-            raw = self.device.step(now, 0.0, 0.0, 0.0)
-            if raw is not None:
-                self._accept_raw(raw, now)
 
-    # ------------------------------------------------------------ persistence
+    # ------------------------------------------------------------ startup
 
-    def _load_state(self) -> None:
-        path: Path = self.settings.state_file
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError):
-            logger.warning("state file unreadable, using defaults")
-            return
-        if isinstance(data.get("auto_mode"), bool):
-            self.auto_mode = data["auto_mode"]
-        if data.get("active_plant_id") in rules.PLANTS:
-            self.active_plant_id = data["active_plant_id"]
-        if isinstance(data.get("weather_sync"), bool):
-            self.weather_sync = data["weather_sync"]
+    def _bootstrap(self) -> None:
+        """First run: one default zone with the legacy device, one sensor and both pumps.
 
-    def _save_state(self) -> None:
-        path: Path = self.settings.state_file
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(
-                    {
-                        "auto_mode": self.auto_mode,
-                        "active_plant_id": self.active_plant_id,
-                        "weather_sync": self.weather_sync,
-                    }
-                ),
-                encoding="utf-8",
+        The legacy device authenticates with DEVICE_TOKEN from .env, so single-garden
+        setups and older firmware keep working without registering anything.
+        """
+        now = self.clock()
+        token_hash = hash_token(self.settings.device_token)
+        legacy = self.store.get_legacy_device()
+        if legacy is None:
+            self.store.create_device(LEGACY_DEVICE_ID, "الجهاز الرئيسي", token_hash, self.mock, True, now)
+        else:
+            self.store.update_device(legacy["id"], token_hash=token_hash, simulated=self.mock)
+        if self.store.meta_get("bootstrapped") is None:
+            device_id = legacy["id"] if legacy else LEGACY_DEVICE_ID
+            zone_id = self.store.create_zone({"name": DEFAULT_ZONE_NAME}, now)
+            self.store.create_sensor(device_id, "حساس التربة الرئيسي", zone_id, now)
+            for kind in ("water", "fertilizer"):
+                self.store.create_pump(device_id, kind, _KIND_AR[kind], None, zone_id, now)
+            self.store.meta_set("bootstrapped", "1")
+        if self.mock and self.store.meta_get("history_seeded") is None:
+            zone = self.store.first_zone()
+            if zone is not None and not self.store.has_stats(zone["id"]):
+                self.store.save_days(zone["id"], generate_history(self.safety.local_day(now), self.rng))
+            self.store.meta_set("history_seeded", "1")
+
+    def _load_pumps(self) -> None:
+        """Restore pump counters. A pump that was running when the server stopped is stopped."""
+        now = self.clock()
+        for pump in self.store.list_pumps():
+            runtime = rules.PumpRuntime(
+                running=pump["running"],
+                started_at=parse_dt(pump["started_at"]),
+                deadline=parse_dt(pump["deadline"]),
+                deadline_reason=pump["deadline_reason"],
+                accounted_until=parse_dt(pump["accounted_until"]),
+                last_stopped_at=parse_dt(pump["last_stopped_at"]),
+                last_stop_reason=pump["last_stop_reason"],
+                daily_used_liters=pump["daily_used_liters"],
+                day=date.fromisoformat(pump["day"]) if pump["day"] else None,
+                started_by=pump["started_by"],
             )
-            tmp.replace(path)
-        except OSError:
-            logger.warning("could not persist state")
+            if runtime.running:
+                runtime.running = False
+                runtime.started_at = runtime.deadline = runtime.accounted_until = runtime.started_by = None
+                runtime.last_stopped_at = now
+                runtime.last_stop_reason = "server_restart"
+            self.safety.add_pump(pump["id"], self._spec_for(pump), runtime)
+            self._persist_pump(pump["id"])
 
-    # ------------------------------------------------------------ helpers
+    @staticmethod
+    def _spec_for(pump: dict) -> rules.PumpSpec:
+        base = rules.PUMP_SPECS[pump["kind"]]
+        flow = pump["flow_lpm"]
+        return replace(
+            base,
+            name_ar=pump["name"],
+            flow_liters_per_minute=flow if flow else base.flow_liters_per_minute,
+            flow_estimated=flow is None,
+        )
+
+    def _persist_pump(self, pump_id: int) -> None:
+        rt = self.safety.pumps[pump_id]
+        self.store.save_pump_runtime(
+            pump_id,
+            {
+                "running": rt.running,
+                "started_at": rt.started_at,
+                "deadline": rt.deadline,
+                "deadline_reason": rt.deadline_reason,
+                "accounted_until": rt.accounted_until,
+                "last_stopped_at": rt.last_stopped_at,
+                "last_stop_reason": rt.last_stop_reason,
+                "daily_used_liters": rt.daily_used_liters,
+                "day": rt.day.isoformat() if rt.day else None,
+                "started_by": rt.started_by,
+            },
+        )
+
+    # ------------------------------------------------------------ lookups
+
+    def default_zone_id(self) -> int | None:
+        zone = self.store.first_zone()
+        return zone["id"] if zone else None
+
+    def require_zone(self, zone_id: int | None) -> dict:
+        zone = self.store.first_zone() if zone_id is None else self.store.get_zone(zone_id)
+        if zone is None:
+            raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
+        return zone
+
+    def _plant_profile(self, plant_id: str | None) -> rules.PlantProfile | None:
+        row = self.store.get_plant(plant_id) if plant_id else None
+        if row is None:
+            return None
+        return rules.PlantProfile(
+            id=row["id"], name_ar=row["name_ar"], name_en=row["name_en"], scientific_name=row["scientific_name"],
+            moisture_min=row["moisture_min"], moisture_target=row["moisture_target"], nitrogen=row["nitrogen"],
+            phosphorus=row["phosphorus"], potassium=row["potassium"], description_ar=row["description_ar"],
+            kc=row["kc"], kc_source_note=row["kc_source_note"], template_id=row["template_id"],
+        )
 
     @property
-    def plant(self) -> rules.PlantProfile:
-        return rules.PLANTS[self.active_plant_id]
+    def device(self) -> MockDevice | None:
+        """Simulation of the default zone's first simulated sensor (mock mode only)."""
+        if not self.mock:
+            return None
+        zone_id = self.default_zone_id()
+        if zone_id is None:
+            return None
+        sensors = self.store.list_sensors(zone_id=zone_id, simulated_only=True)
+        return self._sim_for(sensors[0]) if sensors else None
 
-    def is_rebooting(self, now: datetime) -> bool:
-        if self.device is not None:
-            return self.device.is_rebooting(now)
-        return self.real_reboot_until is not None and now < self.real_reboot_until
+    # ------------------------------------------------------------ device state
 
-    def device_online(self, now: datetime) -> bool:
-        if self.last_seen is None or self.is_rebooting(now):
+    @staticmethod
+    def _rebooting(device: dict | None, now: datetime) -> bool:
+        until = parse_dt(device["reboot_until"]) if device else None
+        return until is not None and now < until
+
+    def _device_online(self, device: dict | None, now: datetime) -> bool:
+        if device is None or self._rebooting(device, now):
             return False
-        return (now - self.last_seen).total_seconds() <= self.settings.sensor_offline_seconds
+        seen = parse_dt(device["last_seen"])
+        return seen is not None and (now - seen).total_seconds() <= self.settings.sensor_offline_seconds
 
-    def _reservoir(self) -> float | None:
-        return None if self.latest is None else self.latest.get("reservoir_level")
+    def _zone_devices(self, zone_id: int) -> list[dict]:
+        ids = {s["device_id"] for s in self.store.list_sensors(zone_id=zone_id)}
+        return [d for d in (self.store.get_device(i) for i in sorted(ids)) if d is not None]
 
-    def _apply_rain_override(self) -> None:
-        if self.device is None:
-            self.weather.rain_override = None
-            return
-        self.weather.rain_override = 80 if self.device.scenario == "rain" else None
+    def zone_reading(self, zone_id: int, now: datetime | None = None, fresh_only: bool = False) -> dict | None:
+        """Latest reading of the zone: the newest value per sensor, averaged across sensors."""
+        rows = self.store.zone_latest_readings(zone_id)
+        if fresh_only:
+            now = now or self.clock()
+            limit = self.settings.sensor_offline_seconds
+            rows = [r for r in rows if (now - parse_dt(r["ts"])).total_seconds() <= limit]  # type: ignore[operator]
+        if not rows:
+            return None
+
+        def mean(key: str) -> float | None:
+            values = [r[key] for r in rows if r[key] is not None]
+            if not values:
+                return None
+            return values[0] if len(values) == 1 else round(sum(values) / len(values), 1)
+
+        def lowest(key: str):
+            values = [r[key] for r in rows if r[key] is not None]
+            return min(values) if values else None
+
+        newest = max(rows, key=lambda r: r["ts"])
+        return {
+            "device_id": newest["device_id"],
+            "zone_id": zone_id,
+            "sensor_ids": [r["sensor_id"] for r in rows],
+            "moisture": mean("moisture"),
+            "nitrogen": mean("nitrogen"),
+            "phosphorus": mean("phosphorus"),
+            "potassium": mean("potassium"),
+            "soil_temperature": mean("soil_temperature"),
+            "reservoir_level": lowest("reservoir_level"),
+            "battery": lowest("battery"),
+            "wifi_rssi": lowest("wifi_rssi"),
+            "timestamp": parse_dt(newest["ts"]),
+        }
 
     # ------------------------------------------------------------ alerts
 
-    def _raise_alert(self, signal: rules.AlertSignal, now: datetime) -> AlertRecord:
-        for alert in self.alerts:
-            if alert.active and alert.type == signal.type:
-                alert.message_ar = signal.message_ar
-                alert.updated_at = now
-                return alert
-        record = AlertRecord(
-            id=uuid.uuid4().hex[:12],
-            type=signal.type,
-            severity=signal.severity,
-            message_ar=signal.message_ar,
-            created_at=now,
-            updated_at=now,
+    def _raise_alert(self, zone_id: int | None, signal: rules.AlertSignal, now: datetime) -> None:
+        existing = self.store.find_active_alert(zone_id, signal.type)
+        if existing:
+            self.store.update_alert(existing["id"], message_ar=signal.message_ar, updated_at=now)
+            return
+        alert_id = uuid.uuid4().hex[:12]
+        self.store.insert_alert(
+            {
+                "id": alert_id, "zone_id": zone_id, "type": signal.type, "severity": signal.severity,
+                "message_ar": signal.message_ar, "created_at": now, "updated_at": now,
+            }
         )
-        self.alerts.append(record)
-        self.alerts = self.alerts[-200:]
-        self.audit.log("system", "alert_raised", "ok", params={"type": signal.type, "id": record.id})
-        return record
+        self.audit.log("system", "alert_raised", "ok", params={"type": signal.type, "id": alert_id, "zone_id": zone_id})
 
-    def _resolve_alert(self, alert_type: str, now: datetime) -> None:
-        for alert in self.alerts:
-            if alert.active and alert.type == alert_type:
-                alert.active = False
-                alert.resolved_at = now
-                alert.updated_at = now
-                self.audit.log("system", "alert_resolved", "ok", params={"type": alert_type, "id": alert.id})
+    def _resolve_alert(self, zone_id: int | None, alert_type: str, now: datetime) -> None:
+        existing = self.store.find_active_alert(zone_id, alert_type)
+        if existing:
+            self.store.update_alert(existing["id"], active=False, resolved_at=now, updated_at=now)
+            self.audit.log(
+                "system", "alert_resolved", "ok", params={"type": alert_type, "id": existing["id"], "zone_id": zone_id}
+            )
 
     def acknowledge_alert(self, alert_id: str, actor: str, ip: str) -> bool:
-        with self.lock:
+        with self.lock, self.db.transaction():
+            if self.store.get_alert(alert_id) is None:
+                return False
             now = self.clock()
-            for alert in self.alerts:
-                if alert.id == alert_id:
-                    alert.acknowledged = True
-                    alert.active = False
-                    alert.resolved_at = alert.resolved_at or now
-                    alert.updated_at = now
-                    self.audit.log(actor, "alert_ack", "ok", ip=ip, params={"id": alert_id})
-                    return True
-            return False
+            self.store.update_alert(alert_id, active=False, acknowledged=True, resolved_at=now, updated_at=now)
+            self.audit.log(actor, "alert_ack", "ok", ip=ip, params={"id": alert_id})
+            return True
 
-    def list_alerts(self) -> list[dict]:
+    @staticmethod
+    def _alert_view(row: dict) -> dict:
+        return {
+            **row,
+            "active": bool(row["active"]),
+            "acknowledged": bool(row["acknowledged"]),
+            "created_at": parse_dt(row["created_at"]),
+            "updated_at": parse_dt(row["updated_at"]),
+            "resolved_at": parse_dt(row["resolved_at"]),
+        }
+
+    def list_alerts(self, zone_id: int | None = None) -> list[dict]:
         with self.lock:
-            ordered = sorted(self.alerts, key=lambda a: (not a.active, -a.updated_at.timestamp()))
-            return [a.to_dict() for a in ordered[:50]]
+            return [self._alert_view(r) for r in self.store.list_alerts(zone_id)]
+
+    def record_out_of_range(self, device_id: str, fields: list[str]) -> None:
+        """A device sent a physically impossible value: reject it and raise an alert for its zone."""
+        with self.lock, self.db.transaction():
+            sensors = self.store.list_sensors(device_id=device_id)
+            zone_id = sensors[0]["zone_id"] if sensors else None
+            self._raise_alert(zone_id, rules.out_of_range_signal(fields), self.clock())
+            self.audit.log(f"device:{device_id}", "sensor_ingest", "refused", params={"fields": fields})
 
     # ------------------------------------------------------------ ingest
 
-    def _accept_raw(self, raw: dict, now: datetime) -> bool:
+    def _store_reading(self, sensor: dict, device: dict, data: dict, now: datetime) -> None:
+        zone_id = sensor["zone_id"]
+        reading_id = self.store.insert_reading(sensor["id"], device["id"], zone_id, now, data)
+        self.store.update_sensor(sensor["id"], last_reading_id=reading_id, last_seen=now)
+        self.store.mark_device_seen(device["id"], now, data.get("wifi_rssi"))
+        if zone_id is not None:
+            self.store.add_reading_stats(zone_id, self.safety.local_day(now), data)
+        self._resolve_alert(zone_id, "sensor_offline", now)
+        battery_signal = rules.check_battery(data.get("battery"))
+        if battery_signal:
+            self._raise_alert(zone_id, battery_signal, now)
+        else:
+            self._resolve_alert(zone_id, "low_battery", now)
+
+    def _accept_raw(self, sensor: dict, device: dict, raw: dict, now: datetime) -> bool:
         try:
             reading = SensorReadingIn.model_validate(raw)
         except ValidationError as exc:
             fields = [str(err["loc"][0]) for err in exc.errors() if err.get("loc")]
-            self.record_out_of_range(fields, now)
+            self._raise_alert(sensor["zone_id"], rules.out_of_range_signal(fields), now)
             return False
-        self._store_reading(reading.model_dump(), now)
+        self._store_reading(sensor, device, reading.model_dump(exclude={"device_id", "sensor_id"}), now)
         return True
 
-    def record_out_of_range(self, fields: list[str], now: datetime | None = None) -> None:
-        with self.lock:
-            self._raise_alert(rules.out_of_range_signal(fields), now or self.clock())
+    def resolve_ingest_sensor(self, device: dict, sensor_id: int | None) -> dict:
+        with self.lock, self.db.transaction():
+            sensors = self.store.list_sensors(device_id=device["id"])
+            if sensor_id is None:
+                if sensors:
+                    return sensors[0]
+                new_id = self.store.create_sensor(device["id"], "حساس التربة", None, self.clock())
+                return self.store.get_sensor(new_id)  # type: ignore[return-value]
+            sensor = self.store.get_sensor(sensor_id)
+            if sensor is None or sensor["device_id"] != device["id"]:
+                raise ApiError(403, "sensor_not_owned", "هذا الحساس غير مسجل لهذا الجهاز.")
+            return sensor
 
-    def _store_reading(self, data: dict, now: datetime) -> None:
-        data["timestamp"] = now
-        self.latest = data
-        self.last_seen = now
-        self.stats.add_reading(self.safety.local_day(now), data)
-        self._resolve_alert("sensor_offline", now)
-        battery_signal = rules.check_battery(data.get("battery"))
-        if battery_signal:
-            self._raise_alert(battery_signal, now)
-        else:
-            self._resolve_alert("low_battery", now)
-
-    def ingest(self, reading: SensorReadingIn, ip: str) -> None:
+    def ingest(self, device: dict, sensor_id: int | None, reading: SensorReadingIn, ip: str) -> int:
+        """Store a reading sent by an authenticated device. Returns the sensor id used."""
         with self.lock:
-            self.tick()
+            sensor = self.resolve_ingest_sensor(device, sensor_id)
+            with self.db.transaction():
+                self.tick()
+                now = self.clock()
+                fresh_device = self.store.get_device(device["id"]) or device
+                if fresh_device["reboot_until"] and not self._rebooting(fresh_device, now):
+                    self.store.update_device(device["id"], reboot_until=None)
+                    fresh_device = self.store.get_device(device["id"]) or fresh_device
+                sensor = self.store.get_sensor(sensor["id"]) or sensor
+                data = reading.model_dump(exclude={"device_id", "sensor_id"})
+                self._store_reading(sensor, fresh_device, data, now)
+                self.audit.log(
+                    f"device:{device['id']}", "sensor_ingest", "ok", ip=ip, params={"sensor_id": sensor["id"]}
+                )
+                self.tick()
+            return sensor["id"]
+
+    def heartbeat(self, device_id: str) -> None:
+        """A device polling for commands is alive even when it has no new sensor data."""
+        with self.lock, self.db.transaction():
+            self.store.mark_device_seen(device_id, self.clock())
+
+    def device_commands(self, device_id: str, consume: bool = True) -> dict:
+        with self.lock, self.db.transaction():
             now = self.clock()
-            if self.real_reboot_until and now >= self.real_reboot_until:
-                self.real_reboot_until = None
-            self._store_reading(reading.model_dump(), now)
-            self.audit.log("device", "sensor_ingest", "ok", ip=ip, params={"device_id": reading.device_id})
-            self.tick()
+            device = self.store.get_device(device_id)
+            entries = []
+            for pump in self.store.list_pumps(device_id=device_id):
+                entries.append(
+                    {
+                        "pump_id": pump["id"],
+                        "kind": pump["kind"],
+                        "on": self.safety.is_running(pump["id"]),
+                        "remaining_seconds": int(self.safety.remaining_run_seconds(pump["id"], now)),
+                    }
+                )
 
-    def device_commands(self, consume: bool = True) -> dict:
-        with self.lock:
-            now = self.clock()
+            def by_kind(kind: str) -> tuple[bool, int]:
+                chosen = [e for e in entries if e["kind"] == kind and e["on"]]
+                return bool(chosen), max((e["remaining_seconds"] for e in chosen), default=0)
+
+            water, water_left = by_kind("water")
+            fertilizer, fertilizer_left = by_kind("fertilizer")
             commands = {
-                "water": self.safety.is_running("water"),
-                "fertilizer": self.safety.is_running("fertilizer"),
-                "water_remaining_seconds": int(self.safety.remaining_run_seconds("water", now)),
-                "fertilizer_remaining_seconds": int(self.safety.remaining_run_seconds("fertilizer", now)),
-                "reboot": self.pending_reboot,
-                "sync": self.pending_sync,
+                "water": water,
+                "fertilizer": fertilizer,
+                "water_remaining_seconds": water_left,
+                "fertilizer_remaining_seconds": fertilizer_left,
+                "pumps": entries,
+                "reboot": bool(device and device["pending_reboot"]),
+                "sync": bool(device and device["pending_sync"]),
                 "server_time": now,
             }
-            if consume:
-                self.pending_reboot = False
-                self.pending_sync = False
+            if consume and device:
+                self.store.update_device(device_id, pending_reboot=0, pending_sync=0)
             return commands
 
     # ------------------------------------------------------------ tick
 
     def tick(self) -> None:
-        with self.lock:
+        with self.lock, self.db.transaction():
             now = self.clock()
             dt = max(0.0, (now - self._last_tick).total_seconds())
             self._last_tick = now
 
             update = self.safety.update(now)
-            for pump, liters in update.liters.items():
-                self.stats.add_liters(self.safety.local_day(now), pump, liters)
-            for pump, reason in update.auto_stopped:
-                self._run_baselines.pop(pump, None)
-                self.audit.log("system", "pump_auto_stop", "ok", params={"pump": pump, "reason": reason})
+            self._account(update, now)
+            if self.mock:
+                self._step_simulations(now, dt, update)
+            self._enforce_device_online(now)
+            for zone in self.store.list_zones():
+                self._detect_anomalies(zone, now)
+                if zone["auto_mode"]:
+                    self._run_ai(zone, now)
+            self._maybe_prune(now)
 
-            if self.device is not None:
-                raw = self.device.step(
-                    now,
-                    dt,
-                    update.run_seconds.get("water", 0.0),
-                    update.run_seconds.get("fertilizer", 0.0),
+    def _account(self, update: rules.SafetyUpdate, now: datetime) -> None:
+        """Record the water/fertilizer a pump moved since the last tick."""
+        pumps = {p["id"]: p for p in self.store.list_pumps()}
+        for pump_id, liters in update.liters.items():
+            pump = pumps.get(pump_id)
+            if pump and pump["zone_id"] is not None:
+                self.store.add_liters(
+                    pump["zone_id"], self.safety.local_day(now), pump["kind"], liters, pump["flow_lpm"] is None
                 )
-                if raw is not None:
-                    self._accept_raw(raw, now)
+        stopped = {pump_id for pump_id, _ in update.auto_stopped}
+        for pump_id in set(update.run_seconds) | stopped:
+            if pump_id in self.safety.pumps:
+                self._persist_pump(pump_id)
+        for pump_id, reason in update.auto_stopped:
+            self._run_baselines.pop(pump_id, None)
+            self.audit.log("system", "pump_auto_stop", "ok", params={"pump_id": pump_id, "reason": reason})
 
-            self._detect_anomalies(now)
-            if self.auto_mode:
-                self._run_ai(now)
+    def _stop_pump(self, pump_id: int, now: datetime, reason: str) -> bool:
+        self._account(self.safety.update(now), now)
+        stopped = self.safety.stop(pump_id, now, reason)
+        self._run_baselines.pop(pump_id, None)
+        self._persist_pump(pump_id)
+        return stopped
 
-    def _detect_anomalies(self, now: datetime) -> None:
-        online = self.device_online(now)
-        offline_signal = rules.check_sensor_offline(self.last_seen, now, self.settings.sensor_offline_seconds)
-        if offline_signal and not self.is_rebooting(now):
-            self._raise_alert(offline_signal, now)
-        if not online:
-            stopped = self.safety.stop_all(now, "device_offline")
-            for pump in stopped:
-                self._run_baselines.pop(pump, None)
-                self.audit.log("system", "pump_stop", "ok", params={"pump": pump, "reason": "device_offline"})
-            return
-
-        if self.safety.is_running("water"):
-            baseline = self._run_baselines.setdefault(
-                "water", rules.RunBaseline(self.latest.get("moisture") if self.latest else None, self._reservoir())
+    def _start_pump(self, pump: dict, now: datetime, actor: str) -> None:
+        self.safety.start(pump["id"], now, actor)
+        self._persist_pump(pump["id"])
+        if pump["kind"] == "water" and pump["zone_id"] is not None:
+            reading = self.zone_reading(pump["zone_id"], now)
+            self._run_baselines[pump["id"]] = rules.RunBaseline(
+                reading["moisture"] if reading else None, reading["reservoir_level"] if reading else None
             )
-            signal = rules.check_water_flow(
-                baseline,
-                self.safety.run_elapsed("water", now),
-                self.latest.get("moisture") if self.latest else None,
-                self._reservoir(),
-            )
+
+    def _sim_for(self, sensor: dict) -> MockDevice:
+        sim = self.sims.get(sensor["id"])
+        if sim is None:
+            sim = MockDevice(self.rng, self.scenario, device_id=sensor["device_id"])
+            self.sims[sensor["id"]] = sim
+        return sim
+
+    def _step_simulations(self, now: datetime, dt: float, update: rules.SafetyUpdate) -> None:
+        for sensor in self.store.list_sensors(simulated_only=True):
+            water_seconds = fertilizer_seconds = 0.0
+            if sensor["zone_id"] is not None:
+                for pump in self.store.list_pumps(zone_id=sensor["zone_id"]):
+                    seconds = update.run_seconds.get(pump["id"], 0.0)
+                    if pump["kind"] == "water":
+                        water_seconds += seconds
+                    else:
+                        fertilizer_seconds += seconds
+            raw = self._sim_for(sensor).step(now, dt, water_seconds, fertilizer_seconds)
+            if raw is not None:
+                device = self.store.get_device(sensor["device_id"])
+                if device is not None:
+                    self._accept_raw(sensor, device, raw, now)
+
+    def _apply_rain_override(self) -> None:
+        raining = self.mock and (self.scenario == "rain" or any(s.scenario == "rain" for s in self.sims.values()))
+        self.weather.rain_override = 80 if raining else None
+
+    def _enforce_device_online(self, now: datetime) -> None:
+        devices = {d["id"]: d for d in self.store.list_devices()}
+        for pump in self.store.list_pumps():
+            if self.safety.is_running(pump["id"]) and not self._device_online(devices.get(pump["device_id"]), now):
+                self._stop_pump(pump["id"], now, "device_offline")
+                self.audit.log("system", "pump_stop", "ok", params={"pump_id": pump["id"], "reason": "device_offline"})
+
+    def _detect_anomalies(self, zone: dict, now: datetime) -> None:
+        zone_id = zone["id"]
+        sensors = self.store.list_sensors(zone_id=zone_id)
+        seen = [parse_dt(s["last_seen"]) for s in sensors if s["last_seen"]]
+        last_seen = max(seen) if seen else None  # type: ignore[type-var]
+        rebooting = any(self._rebooting(d, now) for d in self._zone_devices(zone_id))
+        offline_signal = rules.check_sensor_offline(last_seen, now, self.settings.sensor_offline_seconds)
+        if offline_signal and not rebooting:
+            self._raise_alert(zone_id, offline_signal, now)
+
+        for pump in self.store.list_pumps(zone_id=zone_id, kind="water"):
+            pump_id = pump["id"]
+            if not self.safety.is_running(pump_id):
+                self._run_baselines.pop(pump_id, None)
+                continue
+            reading = self.zone_reading(zone_id, now)
+            moisture = reading["moisture"] if reading else None
+            reservoir = reading["reservoir_level"] if reading else None
+            baseline = self._run_baselines.setdefault(pump_id, rules.RunBaseline(moisture, reservoir))
+            signal = rules.check_water_flow(baseline, self.safety.run_elapsed(pump_id, now), moisture, reservoir)
             if signal:
-                self._raise_alert(signal, now)
-                self.safety.stop("water", now, signal.type)
-                self._run_baselines.pop("water", None)
-                self.audit.log("system", "pump_stop", "ok", params={"pump": "water", "reason": signal.type})
-        else:
-            self._run_baselines.pop("water", None)
+                self._raise_alert(zone_id, signal, now)
+                self._stop_pump(pump_id, now, signal.type)
+                self.audit.log("system", "pump_stop", "ok", params={"pump_id": pump_id, "reason": signal.type})
 
-    def _set_ai(self, code: str, text: str, now: datetime) -> None:
-        # Keep an action message ("irrigation stopped", "postponed"...) visible for a
-        # while instead of replacing it with a passive status on the very next tick.
+    def _maybe_prune(self, now: datetime) -> None:
+        if (now - self._last_prune).total_seconds() < PRUNE_INTERVAL_SECONDS:
+            return
+        self._last_prune = now
+        self.store.prune_readings(now - timedelta(days=READING_RETENTION_DAYS))
+        self.store.prune_history(now - timedelta(days=HISTORY_RETENTION_DAYS))
+
+    # ------------------------------------------------------------ AI decisions (one per zone)
+
+    def _ai(self, zone_id: int) -> dict:
+        state = self._ai_state.get(zone_id)
+        if state is None:
+            row = self.store.latest_decision(zone_id)
+            if row:
+                at = parse_dt(row["ts"])
+                state = {"code": row["code"], "text": row["text_ar"], "at": at, "logged_at": at}
+            else:
+                state = {"code": "auto_off", "text": NO_AI_YET_TEXT, "at": None, "logged_at": None}
+            self._ai_state[zone_id] = state
+        return state
+
+    def _set_ai(
+        self, zone_id: int, code: str, text: str, now: datetime, water: bool | None = None, fertilizer: bool | None = None
+    ) -> None:
+        state = self._ai(zone_id)
+        # Keep an action message visible for a while instead of replacing it with a passive status.
         if (
             code in _PASSIVE_AI_CODES
-            and self.ai_code not in _PASSIVE_AI_CODES
-            and self.ai_at is not None
-            and (now - self.ai_at).total_seconds() < AI_MESSAGE_HOLD_SECONDS
+            and state["code"] not in _PASSIVE_AI_CODES
+            and state["at"] is not None
+            and (now - state["at"]).total_seconds() < AI_MESSAGE_HOLD_SECONDS
         ):
             return
-        if code != self.ai_code or text != self.ai_text:
-            self.ai_code = code
-            self.ai_text = text
-            self.ai_at = now
+        if code == state["code"] and text == state["text"]:
+            return
+        code_changed = code != state["code"]
+        state.update(code=code, text=text, at=now)
+        logged_at = state["logged_at"]
+        if code_changed or logged_at is None or (now - logged_at).total_seconds() >= DECISION_LOG_INTERVAL_SECONDS:
+            self.store.insert_decision(zone_id, now, code, text, water, fertilizer)
+            state["logged_at"] = now
 
-    def _run_ai(self, now: datetime) -> None:
+    def _run_ai(self, zone: dict, now: datetime) -> None:
+        zone_id = zone["id"]
+        plant = self._plant_profile(zone["plant_id"])
+        if plant is None:
+            self._set_ai(zone_id, "no_plant", "اختر نباتاً لهذه المنطقة ليعمل الري التلقائي.", now)
+            return
+        reading = self.zone_reading(zone_id, now, fresh_only=True)
+        any_reading = reading or self.zone_reading(zone_id, now)
+        reservoir = any_reading["reservoir_level"] if any_reading else None
         weather = self.weather.snapshot() if self.weather_sync else None
-        online = self.device_online(now)
+        pumps = {kind: self.store.list_pumps(zone_id=zone_id, kind=kind) for kind in rules.PUMPS}
+        running = {kind: any(self.safety.is_running(p["id"]) for p in ps) for kind, ps in pumps.items()}
         decision = rules.decide_irrigation(
-            self.latest,
-            self.plant,
-            weather,
-            self.safety.is_running("water"),
-            self.safety.is_running("fertilizer"),
-            online,
+            reading, plant, weather, running["water"], running["fertilizer"], reading is not None
         )
-        text = decision.text_ar
-        code = decision.code
-        for pump, wanted in (("water", decision.water), ("fertilizer", decision.fertilizer)):
-            if wanted is True and not self.safety.is_running(pump):
-                check = self.safety.check_start(pump, now, online, self._reservoir())
-                if check.allowed:
-                    self._start_pump(pump, now, "ai")
-                    self.audit.log("ai", "pump_start", "ok", params={"pump": pump, "reason": decision.code})
-                else:
-                    text = f"{decision.text_ar} لكن تم المنع: {check.message_ar}"
-                    code = f"{decision.code}_blocked"
-            elif wanted is False and self.safety.is_running(pump):
-                self.safety.stop(pump, now, f"ai_{decision.code}")
-                self._run_baselines.pop(pump, None)
-                self.audit.log("ai", "pump_stop", "ok", params={"pump": pump, "reason": decision.code})
+        text, code = decision.text_ar, decision.code
+        devices = {d["id"]: d for d in self.store.list_devices()}
+
+        for kind, wanted in (("water", decision.water), ("fertilizer", decision.fertilizer)):
+            if wanted is True:
+                if not pumps[kind]:
+                    text, code = f"{text} (لا توجد {_KIND_AR[kind]} في هذه المنطقة)", f"{decision.code}_no_pump"
+                    continue
+                started, refusal = False, None
+                for pump in pumps[kind]:
+                    if self.safety.is_running(pump["id"]):
+                        started = True
+                        continue
+                    online = self._device_online(devices.get(pump["device_id"]), now)
+                    check = self.safety.check_start(pump["id"], now, online, reservoir)
+                    if check.allowed:
+                        self._start_pump(pump, now, "ai")
+                        self.audit.log(
+                            "ai", "pump_start", "ok",
+                            params={"pump": kind, "pump_id": pump["id"], "zone_id": zone_id, "reason": decision.code},
+                        )
+                        started = True
+                    elif refusal is None:
+                        refusal = check
+                if not started and refusal is not None:
+                    text, code = f"{decision.text_ar} لكن تم المنع: {refusal.message_ar}", f"{decision.code}_blocked"
+            elif wanted is False:
+                for pump in pumps[kind]:
+                    if self.safety.is_running(pump["id"]):
+                        self._stop_pump(pump["id"], now, f"ai_{decision.code}")
+                        self.audit.log(
+                            "ai", "pump_stop", "ok",
+                            params={"pump": kind, "pump_id": pump["id"], "zone_id": zone_id, "reason": decision.code},
+                        )
         if not self.weather_sync and code in ("irrigation_started", "moisture_ok"):
             text = f"{text} (مزامنة الطقس متوقفة)"
-        self._set_ai(code, text, now)
+        self._set_ai(zone_id, code, text, now, decision.water, decision.fertilizer)
 
-    def _start_pump(self, pump: str, now: datetime, actor: str) -> None:
-        self.safety.start(pump, now, actor)
-        if pump == "water":
-            self._run_baselines["water"] = rules.RunBaseline(
-                self.latest.get("moisture") if self.latest else None, self._reservoir()
-            )
+    # ------------------------------------------------------------ control commands
 
-    # ------------------------------------------------------------ commands
-
-    def set_auto_mode(self, auto: bool, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+    def set_auto_mode(self, zone_id: int, auto: bool, actor: str, ip: str) -> CommandOutcome:
+        with self.lock, self.db.transaction():
             self.tick()
             now = self.clock()
-            changed = self.auto_mode != auto
-            self.auto_mode = auto
-            if changed:
-                stopped = self.safety.stop_all(now, "mode_change")
-                for pump in stopped:
-                    self._run_baselines.pop(pump, None)
-            self._save_state()
+            zone = self.store.get_zone(zone_id) or {}
+            if zone.get("auto_mode") != auto:
+                for pump in self.store.list_pumps(zone_id=zone_id):
+                    self._stop_pump(pump["id"], now, "mode_change")
+            self.store.update_zone(zone_id, auto_mode=auto)
             if auto:
-                self._set_ai("auto_on", "تم تفعيل الري التلقائي بالذكاء الاصطناعي.", now)
-                self._run_ai(now)
+                self._set_ai(zone_id, "auto_on", "تم تفعيل الري التلقائي بالذكاء الاصطناعي.", now)
+                fresh = self.store.get_zone(zone_id)
+                if fresh:
+                    self._run_ai(fresh, now)
                 message = "تم تفعيل الري التلقائي."
             else:
-                self._set_ai("auto_off", "الري التلقائي متوقف. التحكم اليدوي متاح.", now)
+                self._set_ai(zone_id, "auto_off", "الري التلقائي متوقف. التحكم اليدوي متاح.", now)
                 message = "تم إيقاف الري التلقائي، التحكم اليدوي متاح الآن."
-            self.audit.log(actor, "set_mode", "ok", ip=ip, params={"auto": auto})
+            self.audit.log(actor, "set_mode", "ok", ip=ip, params={"auto": auto, "zone_id": zone_id})
             return CommandOutcome(True, "ok", message)
 
-    def command_pump(self, pump: str, on: bool, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+    def command_pump(
+        self, zone_id: int, kind: str, pump_id: int | None, on: bool, actor: str, ip: str
+    ) -> CommandOutcome:
+        with self.lock, self.db.transaction():
             self.tick()
             now = self.clock()
-            spec = rules.PUMP_SPECS[pump]
-            params = {"pump": pump, "on": on}
+            params = {"pump": kind, "on": on, "zone_id": zone_id, "pump_id": pump_id}
+            candidates = self.store.list_pumps(zone_id=zone_id, kind=kind)
+            if pump_id is not None:
+                chosen = [p for p in candidates if p["id"] == pump_id]
+                if not chosen:
+                    return CommandOutcome(False, "pump_not_found", "المضخة المطلوبة غير موجودة في هذه المنطقة.", status=404)
+            elif not candidates:
+                return CommandOutcome(False, "pump_not_found", f"لا توجد {_KIND_AR[kind]} في هذه المنطقة.", status=404)
+            elif len(candidates) > 1 and on:
+                return CommandOutcome(
+                    False, "pump_id_required",
+                    f"في هذه المنطقة أكثر من {_KIND_AR[kind]}. حدد المضخة المطلوبة بالمعرّف pump_id.", status=422,
+                )
+            else:
+                chosen = candidates
+
             if not on:
-                stopped = self.safety.stop(pump, now, "manual_stop")
-                self._run_baselines.pop(pump, None)
-                message = f"تم إيقاف {spec.name_ar}." if stopped else f"{spec.name_ar} متوقفة بالفعل."
+                stopped = [p for p in chosen if self._stop_pump(p["id"], now, "manual_stop")]
                 self.audit.log(actor, "pump_stop", "ok", ip=ip, params=params)
-                return CommandOutcome(True, "ok", message)
-            if self.auto_mode:
+                name = chosen[0]["name"] if len(chosen) == 1 else _KIND_AR[kind]
+                return CommandOutcome(True, "ok", f"تم إيقاف {name}." if stopped else f"{name} متوقفة بالفعل.")
+
+            pump = chosen[0]
+            zone = self.store.get_zone(zone_id) or {}
+            if zone.get("auto_mode"):
                 outcome = CommandOutcome(
-                    False,
-                    "auto_mode_active",
+                    False, "auto_mode_active",
                     "الري التلقائي مفعّل. أوقف الوضع التلقائي أولاً لاستخدام التحكم اليدوي.",
                 )
             else:
-                check = self.safety.check_start(pump, now, self.device_online(now), self._reservoir())
+                reading = self.zone_reading(zone_id, now)
+                online = self._device_online(self.store.get_device(pump["device_id"]), now)
+                check = self.safety.check_start(pump["id"], now, online, reading["reservoir_level"] if reading else None)
                 outcome = CommandOutcome(check.allowed, check.code, check.message_ar, check.retry_after_seconds)
                 if check.allowed and check.code == "ok":
                     self._start_pump(pump, now, actor)
             self.audit.log(
-                actor,
-                "pump_start",
-                "ok" if outcome.ok else "refused",
-                ip=ip,
-                params=params,
-                code=outcome.code,
-                message=None if outcome.ok else outcome.message_ar,
+                actor, "pump_start", "ok" if outcome.ok else "refused", ip=ip, params=params,
+                code=outcome.code, message=None if outcome.ok else outcome.message_ar,
             )
             return outcome
 
     def stop_all(self, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+        """Emergency stop: every pump in every zone. Always allowed."""
+        with self.lock, self.db.transaction():
             now = self.clock()
-            update = self.safety.update(now)
-            for pump, liters in update.liters.items():
-                self.stats.add_liters(self.safety.local_day(now), pump, liters)
-            stopped = self.safety.stop_all(now, "emergency_stop")
+            stopped = [p["id"] for p in self.store.list_pumps() if self._stop_pump(p["id"], now, "emergency_stop")]
             self._run_baselines.clear()
             self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped})
             return CommandOutcome(True, "ok", "تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).")
 
-    def set_active_plant(self, plant_id: str, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
-            self.tick()
-            self.active_plant_id = plant_id
-            self._save_state()
-            self.audit.log(actor, "set_active_plant", "ok", ip=ip, params={"plant_id": plant_id})
-            plant = rules.PLANTS[plant_id]
-            return CommandOutcome(True, "ok", f"تم تعيين {plant.name_ar} كنبات نشط.")
-
     def set_weather_sync(self, enabled: bool, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+        with self.lock, self.db.transaction():
             self.weather_sync = enabled
-            self._save_state()
+            self.store.meta_set("weather_sync", "1" if enabled else "0")
             self.audit.log(actor, "set_weather_sync", "ok", ip=ip, params={"enabled": enabled})
-            return CommandOutcome(
-                True, "ok", "تم تفعيل مزامنة الطقس." if enabled else "تم إيقاف مزامنة الطقس."
-            )
+            return CommandOutcome(True, "ok", "تم تفعيل مزامنة الطقس." if enabled else "تم إيقاف مزامنة الطقس.")
 
-    def set_scenario(self, scenario: str, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
-            if self.device is None:
+    def set_scenario(self, scenario: str, zone_id: int | None, actor: str, ip: str) -> CommandOutcome:
+        with self.lock, self.db.transaction():
+            if not self.mock:
                 return CommandOutcome(False, "not_mock_mode", "سيناريوهات المحاكاة متاحة في وضع المحاكاة فقط.")
-            self.device.set_scenario(scenario)
+            if zone_id is None:
+                self.scenario = scenario
+            for sensor in self.store.list_sensors(zone_id=zone_id, simulated_only=True):
+                self._sim_for(sensor).set_scenario(scenario)
             self._apply_rain_override()
-            self.audit.log(actor, "set_scenario", "ok", ip=ip, params={"scenario": scenario})
+            self.audit.log(actor, "set_scenario", "ok", ip=ip, params={"scenario": scenario, "zone_id": zone_id})
             return CommandOutcome(True, "ok", f"تم تفعيل سيناريو المحاكاة: {scenario}.")
 
     def mark_sync(self, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+        with self.lock, self.db.transaction():
             self.tick()
-            if self.device is None:
-                self.pending_sync = True
+            for device in self.store.list_devices():
+                if not device["simulated"]:
+                    self.store.update_device(device["id"], pending_sync=1)
             self.audit.log(actor, "system_sync", "ok", ip=ip)
             return CommandOutcome(True, "ok", "تمت مزامنة النظام بنجاح.")
 
-    def reboot(self, actor: str, ip: str) -> CommandOutcome:
-        with self.lock:
+    def reboot(self, device_id: str | None, actor: str, ip: str) -> CommandOutcome:
+        with self.lock, self.db.transaction():
             self.tick()
             now = self.clock()
-            self.safety.stop_all(now, "reboot")
-            self._run_baselines.clear()
-            if self.device is not None:
-                self.device.reboot(now, REBOOT_SECONDS)
+            if device_id is not None:
+                device = self.store.get_device(device_id)
+                if device is None:
+                    return CommandOutcome(False, "device_not_found", "الجهاز غير موجود.", status=404)
+                devices = [device]
             else:
-                self.pending_reboot = True
-                self.real_reboot_until = now + timedelta(seconds=REBOOT_SECONDS)
-            self.audit.log(actor, "system_reboot", "ok", ip=ip)
+                devices = self.store.list_devices()
+            for device in devices:
+                for pump in self.store.list_pumps(device_id=device["id"]):
+                    self._stop_pump(pump["id"], now, "reboot")
+                fields: dict = {"reboot_until": now + timedelta(seconds=REBOOT_SECONDS)}
+                if not device["simulated"]:
+                    fields["pending_reboot"] = 1
+                self.store.update_device(device["id"], **fields)
+                for sensor in self.store.list_sensors(device_id=device["id"]):
+                    sim = self.sims.get(sensor["id"])
+                    if sim is not None:
+                        sim.reboot(now, REBOOT_SECONDS)
+            self.audit.log(actor, "system_reboot", "ok", ip=ip, params={"device_id": device_id})
             return CommandOutcome(True, "ok", "تم إرسال أمر إعادة التشغيل. سيعود الجهاز خلال ثوانٍ.")
+
+    # ------------------------------------------------------------ plants
+
+    @staticmethod
+    def _plant_api(row: dict, active: bool = False) -> dict:
+        return {
+            "id": row["id"], "name_ar": row["name_ar"], "name_en": row["name_en"],
+            "scientific_name": row["scientific_name"], "kc": row["kc"], "kc_source_note": row["kc_source_note"],
+            "template_id": row["template_id"], "moisture_min": row["moisture_min"],
+            "moisture_target": row["moisture_target"], "nitrogen": row["nitrogen"],
+            "phosphorus": row["phosphorus"], "potassium": row["potassium"],
+            "description_ar": row["description_ar"], "active": active,
+        }
+
+    def plants_view(self, zone_id: int | None = None) -> list[dict]:
+        """The user's plants. The table starts empty; templates are listed separately."""
+        with self.lock:
+            zone = self.require_zone(zone_id)
+            return [self._plant_api(r, r["id"] == zone["plant_id"]) for r in self.store.list_plants()]
+
+    def templates_view(self) -> list[dict]:
+        with self.lock:
+            return [
+                {
+                    "id": t.id, "name_ar": t.name_ar, "name_en": t.name_en, "scientific_name": t.scientific_name,
+                    "moisture_min": t.moisture_min, "moisture_target": t.moisture_target, "nitrogen": t.nitrogen,
+                    "phosphorus": t.phosphorus, "potassium": t.potassium, "description_ar": t.description_ar,
+                    "template": True, "instantiated": self.store.get_plant(t.id) is not None, "active": False,
+                }
+                for t in rules.PLANT_TEMPLATES.values()
+            ]
+
+    def _ensure_plant(self, plant_id: str) -> dict | None:
+        """An existing plant, or a template turned into a plant (its Kc stays empty until the user sets it)."""
+        row = self.store.get_plant(plant_id)
+        if row is not None:
+            return row
+        template = rules.PLANT_TEMPLATES.get(plant_id)
+        if template is None:
+            return None
+        self.store.create_plant(
+            {
+                "id": template.id, "name_ar": template.name_ar, "name_en": template.name_en,
+                "scientific_name": template.scientific_name, "kc": None, "kc_source_note": None,
+                "moisture_min": template.moisture_min, "moisture_target": template.moisture_target,
+                "nitrogen": template.nitrogen, "phosphorus": template.phosphorus, "potassium": template.potassium,
+                "description_ar": template.description_ar, "template_id": template.id,
+            },
+            self.clock(),
+        )
+        return self.store.get_plant(plant_id)
+
+    def create_plant(self, data: PlantCreate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            values: dict = {}
+            if data.template_id is not None:
+                template = rules.PLANT_TEMPLATES.get(data.template_id)
+                if template is None:
+                    raise ApiError(404, "template_not_found", "قالب النبات المطلوب غير موجود.")
+                values = {
+                    "moisture_min": template.moisture_min, "moisture_target": template.moisture_target,
+                    "nitrogen": template.nitrogen, "phosphorus": template.phosphorus,
+                    "potassium": template.potassium, "description_ar": template.description_ar,
+                    "scientific_name": template.scientific_name, "name_en": template.name_en,
+                }
+            for key in (
+                "moisture_min", "moisture_target", "nitrogen", "phosphorus", "potassium",
+                "description_ar", "scientific_name", "name_en",
+            ):
+                given = getattr(data, key)
+                if given not in (None, ""):
+                    values[key] = given
+            if values["moisture_min"] >= values["moisture_target"]:
+                raise ApiError(422, "validation_error", "الحد الأدنى للرطوبة يجب أن يكون أقل من الرطوبة المستهدفة.")
+            plant_id = f"p_{uuid.uuid4().hex[:8]}"
+            self.store.create_plant(
+                {
+                    "id": plant_id, "name_ar": data.name_ar, "kc": data.kc, "kc_source_note": data.kc_source_note,
+                    "template_id": data.template_id, **values,
+                },
+                self.clock(),
+            )
+            self.audit.log(actor, "plant_create", "ok", ip=ip, params={"plant_id": plant_id, "template": data.template_id})
+            return self._plant_api(self.store.get_plant(plant_id))  # type: ignore[arg-type]
+
+    def update_plant(self, plant_id: str, data: PlantUpdate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            row = self.store.get_plant(plant_id)
+            if row is None:
+                raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+            changes = {k: getattr(data, k) for k in data.model_fields_set if getattr(data, k) is not None}
+            minimum = changes.get("moisture_min", row["moisture_min"])
+            target = changes.get("moisture_target", row["moisture_target"])
+            if minimum >= target:
+                raise ApiError(422, "validation_error", "الحد الأدنى للرطوبة يجب أن يكون أقل من الرطوبة المستهدفة.")
+            self.store.update_plant(plant_id, **changes)
+            self.audit.log(actor, "plant_update", "ok", ip=ip, params={"plant_id": plant_id, "fields": sorted(changes)})
+            return self._plant_api(self.store.get_plant(plant_id))  # type: ignore[arg-type]
+
+    def plant_exists(self, plant_id: str) -> bool:
+        with self.lock:
+            return self.store.get_plant(plant_id) is not None or plant_id in rules.PLANT_TEMPLATES
+
+    def set_active_plant(self, zone_id: int, plant_id: str, actor: str, ip: str) -> CommandOutcome:
+        with self.lock, self.db.transaction():
+            self.tick()
+            plant = self._ensure_plant(plant_id)
+            if plant is None:
+                return CommandOutcome(False, "plant_not_found", "النبات المطلوب غير موجود.", status=404)
+            self.store.update_zone(zone_id, plant_id=plant["id"])
+            self.audit.log(actor, "set_active_plant", "ok", ip=ip, params={"plant_id": plant["id"], "zone_id": zone_id})
+            message = f"تم تعيين {plant['name_ar']} كنبات نشط."
+            if plant["kc"] is None:
+                message += " تنبيه: لم يُحدد معامل Kc لهذا النبات، لذلك لا يمكن حساب الاحتياج المائي بعد."
+            return CommandOutcome(True, "ok", message)
+
+    # ------------------------------------------------------------ devices, sensors, pumps
+
+    def _device_view(self, device: dict, now: datetime) -> dict:
+        return {
+            "device_id": device["id"],
+            "name": device["name"],
+            "simulated": bool(device["simulated"]),
+            "online": self._device_online(device, now),
+            "last_seen": parse_dt(device["last_seen"]),
+            "created_at": parse_dt(device["created_at"]),
+            "sensor_ids": [s["id"] for s in self.store.list_sensors(device_id=device["id"])],
+            "pump_ids": [p["id"] for p in self.store.list_pumps(device_id=device["id"])],
+        }
+
+    def register_device(self, name: str, simulated: bool | None, actor: str, ip: str) -> dict:
+        """Register a device and return its one-time token. Devices are identified by this token only."""
+        with self.lock, self.db.transaction():
+            if simulated is None:
+                simulated = self.mock
+            if simulated and not self.mock:
+                raise ApiError(422, "simulation_unavailable", "الأجهزة المحاكاة متاحة في وضع المحاكاة فقط.")
+            now = self.clock()
+            device_id = f"dev_{uuid.uuid4().hex[:12]}"
+            token = secrets.token_urlsafe(32)
+            self.store.create_device(device_id, name, hash_token(token), simulated, False, now)
+            self.store.create_sensor(device_id, "حساس التربة", None, now)
+            self.audit.log(actor, "device_register", "ok", ip=ip, params={"device_id": device_id, "name": name})
+            view = self._device_view(self.store.get_device(device_id), now)  # type: ignore[arg-type]
+            view["token"] = token
+            return view
+
+    def list_devices(self) -> list[dict]:
+        with self.lock:
+            now = self.clock()
+            return [self._device_view(d, now) for d in self.store.list_devices()]
+
+    @staticmethod
+    def _sensor_view(sensor: dict) -> dict:
+        return {
+            "sensor_id": sensor["id"], "device_id": sensor["device_id"], "zone_id": sensor["zone_id"],
+            "name": sensor["name"], "last_seen": parse_dt(sensor["last_seen"]),
+        }
+
+    def create_sensor(self, data: SensorCreate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            if self.store.get_device(data.device_id) is None:
+                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
+                raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
+            sensor_id = self.store.create_sensor(data.device_id, data.name, data.zone_id, self.clock())
+            self.audit.log(actor, "sensor_create", "ok", ip=ip, params={"sensor_id": sensor_id, "device_id": data.device_id})
+            return self._sensor_view(self.store.get_sensor(sensor_id))  # type: ignore[arg-type]
+
+    def list_sensors(self) -> list[dict]:
+        with self.lock:
+            return [self._sensor_view(s) for s in self.store.list_sensors()]
+
+    def _pump_view(self, pump: dict) -> dict:
+        return {
+            "pump_id": pump["id"], "device_id": pump["device_id"], "zone_id": pump["zone_id"], "kind": pump["kind"],
+            "name": pump["name"], "flow_lpm": pump["flow_lpm"], "flow_estimated": pump["flow_lpm"] is None,
+            "running": self.safety.is_running(pump["id"]),
+        }
+
+    def create_pump(self, data: PumpCreate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            if self.store.get_device(data.device_id) is None:
+                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
+                raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
+            name = data.name or _KIND_AR[data.kind]
+            pump_id = self.store.create_pump(data.device_id, data.kind, name, data.flow_lpm, data.zone_id, self.clock())
+            pump = self.store.get_pump(pump_id)
+            assert pump is not None
+            self.safety.add_pump(pump_id, self._spec_for(pump))
+            self._persist_pump(pump_id)
+            self.audit.log(actor, "pump_create", "ok", ip=ip, params={"pump_id": pump_id, "kind": data.kind})
+            return self._pump_view(pump)
+
+    def update_pump(self, pump_id: int, data: PumpUpdate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            pump = self.store.get_pump(pump_id)
+            if pump is None:
+                raise ApiError(404, "pump_not_found", "المضخة غير موجودة.")
+            fields = data.model_fields_set
+            changes: dict = {}
+            if "name" in fields and data.name is not None:
+                changes["name"] = data.name
+            if "flow_lpm" in fields:
+                changes["flow_lpm"] = data.flow_lpm  # explicit null clears the measured flow
+            if "zone_id" in fields:
+                if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
+                    raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
+                changes["zone_id"] = data.zone_id
+            now = self.clock()
+            if "zone_id" in changes and changes["zone_id"] != pump["zone_id"]:
+                self._stop_pump(pump_id, now, "zone_change")
+            self.store.update_pump(pump_id, **changes)
+            fresh = self.store.get_pump(pump_id)
+            assert fresh is not None
+            self.safety.set_spec(pump_id, self._spec_for(fresh))
+            self.audit.log(actor, "pump_update", "ok", ip=ip, params={"pump_id": pump_id, **changes})
+            return self._pump_view(fresh)
+
+    def list_pumps(self) -> list[dict]:
+        with self.lock:
+            return [self._pump_view(p) for p in self.store.list_pumps()]
+
+    # ------------------------------------------------------------ zones
+
+    def zone_view(self, zone: dict) -> dict:
+        return {
+            "zone_id": zone["id"],
+            "name": zone["name"],
+            "plant_id": zone["plant_id"],
+            "sensor_ids": [s["id"] for s in self.store.list_sensors(zone_id=zone["id"])],
+            "pump_ids": [p["id"] for p in self.store.list_pumps(zone_id=zone["id"])],
+            "area_m2": zone["area_m2"],
+            "irrigation_type": zone["irrigation_type"],
+            "irrigation_efficiency": zone["irrigation_efficiency"],
+            "baseline_daily_liters": zone["baseline_daily_liters"],
+            "auto_mode": zone["auto_mode"],
+            "created_at": parse_dt(zone["created_at"]),
+        }
+
+    def list_zones(self) -> list[dict]:
+        with self.lock:
+            return [self.zone_view(z) for z in self.store.list_zones()]
+
+    def get_zone_view(self, zone_id: int) -> dict:
+        with self.lock:
+            return self.zone_view(self.require_zone(zone_id))
+
+    def _check_assignable(self, sensor_ids: list[int], pump_ids: list[int], zone_id: int | None) -> None:
+        """A sensor or pump belongs to one zone only; moving one means releasing it from its old zone first."""
+        if len(set(sensor_ids)) != len(sensor_ids) or len(set(pump_ids)) != len(pump_ids):
+            raise ApiError(422, "validation_error", "قوائم الحساسات والمضخات تحتوي على معرّفات مكررة.")
+        for sensor_id in sensor_ids:
+            sensor = self.store.get_sensor(sensor_id)
+            if sensor is None:
+                raise ApiError(404, "sensor_not_found", f"الحساس {sensor_id} غير موجود.")
+            if sensor["zone_id"] not in (None, zone_id):
+                raise ApiError(409, "sensor_already_assigned", f"الحساس {sensor_id} يتبع منطقة أخرى بالفعل.")
+        for pump_id in pump_ids:
+            pump = self.store.get_pump(pump_id)
+            if pump is None:
+                raise ApiError(404, "pump_not_found", f"المضخة {pump_id} غير موجودة.")
+            if pump["zone_id"] not in (None, zone_id):
+                raise ApiError(
+                    409, "pump_already_assigned",
+                    f"المضخة {pump_id} تتبع منطقة أخرى بالفعل. انقلها بتعديل zone_id للمضخة نفسها.",
+                )
+
+    def create_zone(self, data: ZoneCreate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            if self.store.get_zone_by_name(data.name):
+                raise ApiError(409, "zone_name_taken", "اسم المنطقة مستخدم بالفعل.")
+            plant_id = None
+            if data.plant_id:
+                plant = self._ensure_plant(data.plant_id)
+                if plant is None:
+                    raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+                plant_id = plant["id"]
+            self._check_assignable(data.sensor_ids, data.pump_ids, None)
+            efficiency = data.irrigation_efficiency or IRRIGATION_EFFICIENCY_DEFAULTS[data.irrigation_type]
+            zone_id = self.store.create_zone(
+                {
+                    "name": data.name, "plant_id": plant_id, "area_m2": data.area_m2,
+                    "irrigation_type": data.irrigation_type, "irrigation_efficiency": efficiency,
+                    "baseline_daily_liters": data.baseline_daily_liters,
+                },
+                self.clock(),
+            )
+            for sensor_id in data.sensor_ids:
+                self.store.update_sensor(sensor_id, zone_id=zone_id)
+            for pump_id in data.pump_ids:
+                self.store.update_pump(pump_id, zone_id=zone_id)
+            self.audit.log(actor, "zone_create", "ok", ip=ip, params={"zone_id": zone_id, "name": data.name})
+            return self.zone_view(self.store.get_zone(zone_id))  # type: ignore[arg-type]
+
+    def update_zone(self, zone_id: int, data: ZoneUpdate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            zone = self.require_zone(zone_id)
+            fields = data.model_fields_set
+            changes: dict = {}
+            if "name" in fields and data.name is not None and data.name != zone["name"]:
+                if self.store.get_zone_by_name(data.name):
+                    raise ApiError(409, "zone_name_taken", "اسم المنطقة مستخدم بالفعل.")
+                changes["name"] = data.name
+            if "plant_id" in fields:
+                if data.plant_id is None:
+                    changes["plant_id"] = None
+                else:
+                    plant = self._ensure_plant(data.plant_id)
+                    if plant is None:
+                        raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+                    changes["plant_id"] = plant["id"]
+            for key in ("area_m2", "baseline_daily_liters"):
+                if key in fields and getattr(data, key) is not None:
+                    changes[key] = getattr(data, key)
+            if "irrigation_type" in fields and data.irrigation_type is not None:
+                changes["irrigation_type"] = data.irrigation_type
+                if "irrigation_efficiency" not in fields:
+                    changes["irrigation_efficiency"] = IRRIGATION_EFFICIENCY_DEFAULTS[data.irrigation_type]
+            if "irrigation_efficiency" in fields and data.irrigation_efficiency is not None:
+                changes["irrigation_efficiency"] = data.irrigation_efficiency
+            sensor_ids = data.sensor_ids if "sensor_ids" in fields else None
+            pump_ids = data.pump_ids if "pump_ids" in fields else None
+            self._check_assignable(sensor_ids or [], pump_ids or [], zone_id)
+
+            now = self.clock()
+            self.store.update_zone(zone_id, **changes)
+            if sensor_ids is not None:
+                for sensor in self.store.list_sensors(zone_id=zone_id):
+                    if sensor["id"] not in sensor_ids:
+                        self.store.update_sensor(sensor["id"], zone_id=None)
+                for sensor_id in sensor_ids:
+                    self.store.update_sensor(sensor_id, zone_id=zone_id)
+            if pump_ids is not None:
+                for pump in self.store.list_pumps(zone_id=zone_id):
+                    if pump["id"] not in pump_ids:
+                        self._stop_pump(pump["id"], now, "zone_change")
+                        self.store.update_pump(pump["id"], zone_id=None)
+                for pump_id in pump_ids:
+                    self.store.update_pump(pump_id, zone_id=zone_id)
+            self.audit.log(actor, "zone_update", "ok", ip=ip, params={"zone_id": zone_id, "fields": sorted(fields)})
+            return self.zone_view(self.store.get_zone(zone_id))  # type: ignore[arg-type]
 
     # ------------------------------------------------------------ views
 
-    def status(self) -> dict:
+    def _pump_status(self, pump: dict, now: datetime) -> dict:
+        status = self.safety.status(pump["id"], now)
+        status.update(pump=pump["kind"], pump_id=pump["id"], name=pump["name"], flow_lpm=pump["flow_lpm"])
+        return status
+
+    def _scenario_for(self, zone_id: int) -> str | None:
+        if not self.mock:
+            return None
+        sensors = self.store.list_sensors(zone_id=zone_id, simulated_only=True)
+        return self._sim_for(sensors[0]).scenario if sensors else self.scenario
+
+    def status(self, zone_id: int | None = None, range_: str = "weekly") -> dict:
         with self.lock:
+            zone = self.require_zone(zone_id)
+            zid = zone["id"]
             now = self.clock()
-            latest = self.latest or {}
+            reading = self.zone_reading(zid, now) or {}
+            sensors = self.store.list_sensors(zone_id=zid)
+            pumps = self.store.list_pumps(zone_id=zid)
+            device_id = sensors[0]["device_id"] if sensors else (pumps[0]["device_id"] if pumps else None)
+            device = self.store.get_device(device_id) if device_id else None
+            pump_list = [self._pump_status(p, now) for p in pumps]
+            by_kind: dict[str, dict] = {}
+            for entry in pump_list:
+                by_kind.setdefault(entry["pump"], entry)
+            stats = self.zone_stats(zid, range_)  # the same calculation as GET /api/stats
+            ai = self._ai(zid)
             return {
                 "mode": self.settings.device_mode,
-                "auto_mode": self.auto_mode,
+                "zone_id": zid,
+                "zone_name": zone["name"],
+                "auto_mode": zone["auto_mode"],
                 "weather_sync": self.weather_sync,
-                "active_plant_id": self.active_plant_id,
+                "active_plant_id": zone["plant_id"],
                 "device": {
-                    "device_id": latest.get("device_id"),
-                    "online": self.device_online(now),
-                    "last_seen": self.last_seen,
-                    "wifi_rssi": latest.get("wifi_rssi"),
-                    "battery": latest.get("battery"),
-                    "reservoir_level": latest.get("reservoir_level"),
-                    "rebooting": self.is_rebooting(now),
+                    "device_id": device["id"] if device else None,
+                    "online": self._device_online(device, now),
+                    "last_seen": parse_dt(device["last_seen"]) if device else None,
+                    "wifi_rssi": device["wifi_rssi"] if device else None,
+                    "battery": reading.get("battery"),
+                    "reservoir_level": reading.get("reservoir_level"),
+                    "rebooting": self._rebooting(device, now),
                 },
-                "pumps": {name: self.safety.status(name, now) for name in rules.PUMPS},
-                "water_saved_liters": self.stats.water_saved(
-                    self.safety.local_day(now), day_fraction(now, self.safety.tz)
-                ),
-                "baseline_daily_liters": self.stats.baseline,
-                "ai_decision": {"text": self.ai_text, "code": self.ai_code, "at": self.ai_at},
-                "active_alerts": sum(1 for a in self.alerts if a.active),
-                "scenario": self.device.scenario if self.device else None,
+                "pumps": by_kind,
+                "pump_list": pump_list,
+                "water_saved_liters": stats["water_saved_liters"],
+                "water_saved_range": range_,
+                "volumes_estimated": stats["volumes_estimated"],
+                "baseline_daily_liters": zone["baseline_daily_liters"],
+                "ai_decision": {"text": ai["text"], "code": ai["code"], "at": ai["at"]},
+                "active_alerts": self.store.count_active_alerts(zid),
+                "scenario": self._scenario_for(zid),
                 "server_time": now,
             }
 
-    def latest_reading(self) -> dict | None:
+    def latest_reading(self, zone_id: int | None = None) -> dict | None:
         with self.lock:
-            return dict(self.latest) if self.latest else None
+            return self.zone_reading(self.require_zone(zone_id)["id"])
 
-    def plants(self) -> list[dict]:
+    def zone_stats(self, zone_id: int, range_: str) -> dict:
+        """The one statistics calculation. /api/stats, the zone stats and /api/status all use it."""
         with self.lock:
-            return [
-                {**plant.__dict__, "active": plant.id == self.active_plant_id} for plant in rules.PLANTS.values()
-            ]
-
-    def stats_summary(self, range_: str) -> dict:
-        with self.lock:
+            zone = self.require_zone(zone_id)
             now = self.clock()
-            summary = self.stats.summary(
-                range_, self.safety.local_day(now), day_fraction(now, self.safety.tz), self.plant
+            today = self.safety.local_day(now)
+            days = self.store.load_days(zone_id, window_start(range_, today), today)
+            summary = summarize(
+                days, zone["baseline_daily_liters"], range_, today, day_fraction(now, self.safety.tz),
+                self._plant_profile(zone["plant_id"]),
             )
-            summary["active_plant_id"] = self.active_plant_id
-            summary["generated_at"] = now
+            summary.update(
+                zone_id=zone_id,
+                active_plant_id=zone["plant_id"],
+                generated_at=now,
+                estimated_note_ar=ESTIMATED_NOTE_AR if summary["volumes_estimated"] else None,
+            )
             return summary
 
-    def weather_view(self) -> dict:
+    def summary(self, range_: str) -> dict:
         with self.lock:
-            data = self.weather.snapshot()
             now = self.clock()
+            items = []
+            for zone in self.store.list_zones():
+                s = self.zone_stats(zone["id"], range_)
+                items.append(
+                    {
+                        "zone_id": zone["id"], "name": zone["name"], "plant_id": zone["plant_id"],
+                        "water_liters": s["total_water_liters"], "fertilizer_liters": s["fertilizer"]["liters"],
+                        "nitrogen_g": s["fertilizer"]["nitrogen_g"], "phosphorus_g": s["fertilizer"]["phosphorus_g"],
+                        "potassium_g": s["fertilizer"]["potassium_g"], "baseline_liters": s["baseline_liters"],
+                        "water_saved_liters": s["water_saved_liters"], "volumes_estimated": s["volumes_estimated"],
+                    }
+                )
+            estimated = any(i["volumes_estimated"] for i in items)
+            return {
+                "range": range_,
+                "zones": items,
+                "total_water_liters": round(sum(i["water_liters"] for i in items), 1),
+                "total_fertilizer_liters": round(sum(i["fertilizer_liters"] for i in items), 2),
+                "total_water_saved_liters": round(sum(i["water_saved_liters"] for i in items), 1),
+                "volumes_estimated": estimated,
+                "estimated_note_ar": ESTIMATED_NOTE_AR if estimated else None,
+                "generated_at": now,
+            }
+
+    def water_need(self, zone_id: int) -> dict:
+        """daily_liters = area_m2 * ET0 * Kc / irrigation_efficiency, with Arabic warnings for missing inputs."""
+        with self.lock:
+            zone = self.require_zone(zone_id)
+            plant = self.store.get_plant(zone["plant_id"]) if zone["plant_id"] else None
+            et0 = self.weather.snapshot().get("et0_mm")
+            result = compute_water_need(
+                zone["area_m2"], et0, plant["kc"] if plant else None, zone["irrigation_efficiency"],
+                has_plant=plant is not None,
+            )
+            return {
+                "zone_id": zone["id"],
+                "zone_name": zone["name"],
+                "plant_id": zone["plant_id"],
+                "area_m2": zone["area_m2"],
+                "et0_mm": et0,
+                "kc": plant["kc"] if plant else None,
+                "kc_source_note": plant["kc_source_note"] if plant else None,
+                "irrigation_efficiency": zone["irrigation_efficiency"],
+                "irrigation_type": zone["irrigation_type"] or DEFAULT_IRRIGATION_TYPE,
+                "daily_liters": result["daily_liters"],
+                "warnings": result["warnings"],
+                "generated_at": self.clock(),
+            }
+
+    def weather_view(self, zone_id: int | None = None) -> dict:
+        with self.lock:
+            zone = self.require_zone(zone_id)
+            now = self.clock()
+            data = self.weather.snapshot()
+            online = any(self._device_online(d, now) for d in self._zone_devices(zone["id"]))
             if not self.weather_sync:
                 text = "مزامنة الطقس متوقفة، قرارات الري لا تعتمد على الطقس حالياً."
-            elif not self.auto_mode:
+            elif not zone["auto_mode"]:
                 text = "الري التلقائي متوقف."
                 rain = data.get("rain_probability")
                 if rain is not None and rain >= rules.RAIN_POSTPONE_PROBABILITY:
                     text += f" احتمال مطر {rain}%، يُنصح بتأجيل الري اليدوي."
             else:
-                text = self.ai_text
-            if not self.device_online(now) and self.auto_mode:
+                text = self._ai(zone["id"])["text"]
+            if not online and zone["auto_mode"]:
                 text = "الجهاز غير متصل، الري التلقائي متوقف مؤقتاً."
             data["ai_decision"] = text
             return data

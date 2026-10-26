@@ -29,8 +29,13 @@ class PlantProfile:
     phosphorus: float
     potassium: float
     description_ar: str
+    kc: float | None = None
+    kc_source_note: str | None = None
+    template_id: str | None = None
 
 
+# Built-in templates. The plants table starts empty; a user picks a template (or
+# enters their own values) and must supply Kc, which is deliberately not shipped here.
 PLANTS: dict[str, PlantProfile] = {
     "bermuda": PlantProfile(
         id="bermuda",
@@ -69,7 +74,7 @@ PLANTS: dict[str, PlantProfile] = {
         description_ar="ورد عطري يحتاج رطوبة منتظمة وفسفوراً وبوتاسيوم عاليين لتكوين الأزهار.",
     ),
 }
-DEFAULT_PLANT_ID = "bermuda"
+PLANT_TEMPLATES = PLANTS
 
 
 # ---------------------------------------------------------------- pump safety
@@ -83,6 +88,7 @@ class PumpSpec:
     cooldown_seconds: int
     flow_liters_per_minute: float
     daily_cap_liters: float
+    flow_estimated: bool = False  # True when flow_lpm was never measured (assumed default flow)
 
 
 PUMP_SPECS: dict[str, PumpSpec] = {
@@ -136,12 +142,26 @@ def _fmt_duration_ar(seconds: float) -> str:
 
 
 class PumpSafetyController:
-    """Tracks pump runtime and refuses any start that would break a limit."""
+    """Tracks pump runtime and refuses any start that would break a limit.
 
-    def __init__(self, tz_offset_hours: float = 3.0, specs: dict[str, PumpSpec] | None = None) -> None:
-        self.specs = specs or PUMP_SPECS
+    Pumps are identified by any hashable key: the backend uses database pump ids,
+    the default (no arguments) registers the two kinds "water" and "fertilizer".
+    """
+
+    def __init__(self, tz_offset_hours: float = 3.0, specs: dict | None = None) -> None:
+        self.specs: dict = dict(PUMP_SPECS) if specs is None else dict(specs)
         self.tz = timezone(timedelta(hours=tz_offset_hours))
-        self.pumps: dict[str, PumpRuntime] = {name: PumpRuntime() for name in self.specs}
+        self.pumps: dict = {key: PumpRuntime() for key in self.specs}
+
+    def add_pump(self, key, spec: PumpSpec, runtime: PumpRuntime | None = None) -> None:
+        self.specs[key] = spec
+        if runtime is not None:
+            self.pumps[key] = runtime
+        else:
+            self.pumps.setdefault(key, PumpRuntime())
+
+    def set_spec(self, key, spec: PumpSpec) -> None:
+        self.specs[key] = spec
 
     def local_day(self, now: datetime) -> date:
         return now.astimezone(self.tz).date()
@@ -214,7 +234,7 @@ class PumpSafetyController:
                 "daily_cap_reached",
                 f"تم بلوغ الحد اليومي لـ{spec.name_ar} ({spec.daily_cap_liters:g} لتر). يُعاد ضبط الحد في منتصف الليل.",
             )
-        if pump == "water" and reservoir_level is not None and reservoir_level < RESERVOIR_MIN_LEVEL:
+        if spec.name == "water" and reservoir_level is not None and reservoir_level < RESERVOIR_MIN_LEVEL:
             return SafetyDecision(
                 False,
                 "reservoir_low",
@@ -296,6 +316,7 @@ class PumpSafetyController:
             "daily_cap_liters": spec.daily_cap_liters,
             "flow_liters_per_minute": spec.flow_liters_per_minute,
             "last_stop_reason": rt.last_stop_reason,
+            "flow_estimated": spec.flow_estimated,
         }
 
 

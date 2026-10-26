@@ -417,18 +417,6 @@ class MockApiService implements IrrigationApi {
     return Result.failure(error);
   }
 
-  double _waterSaved(DateTime now) {
-    final today = _dateOnly(now);
-    final fraction = (now.hour * 3600 + now.minute * 60 + now.second) / 86400;
-    var total = 0.0;
-    _days.forEach((d, stats) {
-      if (d.isAfter(today)) return;
-      final baseline = d == today ? _baselineDailyLiters * fraction : _baselineDailyLiters;
-      total += max(0, baseline - stats.water);
-    });
-    return double.parse(total.toStringAsFixed(1));
-  }
-
   PumpState _pumpState(PumpType pump, DateTime now) {
     final rt = _pumps[pump]!;
     final spec = mockPumpSpecs[pump]!;
@@ -468,7 +456,8 @@ class MockApiService implements IrrigationApi {
       ),
       water: _pumpState(PumpType.water, now),
       fertilizer: _pumpState(PumpType.fertilizer, now),
-      waterSavedLiters: _waterSaved(now),
+      // Same calculation as the statistics screen: saved = fixed schedule volume - actual volume.
+      waterSavedLiters: _stats(StatsRange.weekly).waterSavedLiters,
       baselineDailyLiters: _baselineDailyLiters,
       aiDecision: AiDecision(text: _aiText, code: _aiCode, at: _aiAt),
       activeAlerts: _alerts.where((a) => a.active).length,

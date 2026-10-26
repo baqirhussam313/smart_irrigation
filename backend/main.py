@@ -20,29 +20,46 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-import rules
 from config import Settings
 from controller import CommandOutcome, SystemController
+from db import Database
 from models import (
     ActivePlantRequest,
     Alert,
     CommandResult,
     ConfirmRequest,
     DeviceCommands,
+    DeviceCreate,
+    DeviceCreated,
+    DeviceInfo,
     HealthResponse,
     IngestResult,
     ModeRequest,
     Plant,
+    PlantCreate,
+    PlantTemplate,
+    PlantUpdate,
+    PumpCreate,
+    PumpInfo,
     PumpRequest,
+    PumpUpdate,
+    RebootRequest,
     ScanResult,
     ScenarioRequest,
+    SensorCreate,
+    SensorInfo,
     SensorReading,
     SensorReadingIn,
     StatsRange,
     StatsResponse,
     StatusResponse,
+    SummaryResponse,
+    WaterNeed,
     WeatherInfo,
     WeatherSettingsRequest,
+    ZoneCreate,
+    ZoneInfo,
+    ZoneUpdate,
 )
 from scanner import ALLOWED_CONTENT_TYPES, LeafDiseaseClassifier, MockLeafClassifier, detect_image_type
 from security import (
@@ -51,9 +68,9 @@ from security import (
     ApiError,
     AuditLogger,
     IpRateLimiter,
-    _matches,
     apply_security_headers,
     client_ip,
+    find_device_by_token,
     require_api_key,
     require_device_token,
 )
@@ -63,6 +80,7 @@ logger = logging.getLogger("smart_irrigation")
 
 MULTIPART_OVERHEAD_BYTES = 256 * 1024
 _RANGE_ERROR_TYPES = {"greater_than_equal", "less_than_equal", "greater_than", "less_than", "finite_number"}
+ZoneQuery = Query(default=None, ge=1, description="Defaults to the first (main) zone")
 
 
 def _utcnow() -> datetime:
@@ -82,8 +100,9 @@ def create_app(
     settings = settings or Settings.from_env()
     clock = clock or _utcnow
     audit = AuditLogger(settings.log_file)
+    db = Database(settings.db_file)
     weather = WeatherService(settings, clock, weather_fetcher)
-    controller = SystemController(settings, clock, weather, audit)
+    controller = SystemController(settings, clock, weather, audit, db)
     leaf_classifier: LeafDiseaseClassifier = classifier or MockLeafClassifier()
     # The emergency stop must never be refused, not even by the rate limiter.
     limiter = IpRateLimiter(settings.rate_limit, exempt_paths=frozenset({"/api/pump/stop-all"}))
@@ -95,7 +114,7 @@ def create_app(
         async def loop() -> None:
             while True:
                 try:
-                    controller.tick()
+                    await run_in_threadpool(controller.tick)
                     if controller.weather_sync:
                         await weather.refresh()
                 except Exception:  # keep the control loop alive no matter what
@@ -110,11 +129,12 @@ def create_app(
             if task:
                 task.cancel()
             audit.close()
+            db.close()
 
     app = FastAPI(
         title="Smart Irrigation System API",
         description="نظام الري الذكي المستدام — واجهة التحكم والمراقبة",
-        version="1.0.0",
+        version="2.0.0",
         docs_url="/docs" if settings.enable_docs else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.enable_docs else None,
@@ -122,6 +142,8 @@ def create_app(
     )
     app.state.settings = settings
     app.state.controller = controller
+    app.state.store = controller.store
+    app.state.db = db
     app.state.weather = weather
     app.state.limiter = limiter
     app.state.audit = audit
@@ -152,7 +174,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PATCH"],
         allow_headers=[API_KEY_HEADER, "Content-Type"],
         max_age=600,
     )
@@ -174,13 +196,10 @@ def create_app(
             fields.append({"field": ".".join(loc), "type": err.get("type"), "message": err.get("msg")})
             if err.get("type") in _RANGE_ERROR_TYPES and loc:
                 range_fields.append(loc[-1])
-        if (
-            request.url.path == "/api/device/readings"
-            and range_fields
-            and _matches(request.headers.get(DEVICE_TOKEN_HEADER), settings.device_token)
-        ):
-            controller.record_out_of_range(range_fields)
-            audit.log("device", "sensor_ingest", "refused", ip=client_ip(request), params={"fields": range_fields})
+        if request.url.path == "/api/device/readings" and range_fields:
+            device = find_device_by_token(controller.store, request.headers.get(DEVICE_TOKEN_HEADER))
+            if device is not None:
+                await run_in_threadpool(controller.record_out_of_range, device["id"], range_fields)
         return _error(422, "validation_error", "البيانات المرسلة غير صالحة.", fields=fields)
 
     @app.exception_handler(StarletteHTTPException)
@@ -199,14 +218,16 @@ def create_app(
     def tick(_: str = Depends(require_api_key)) -> None:
         controller.tick()
 
-    def result(outcome: CommandOutcome) -> CommandResult:
+    def result(outcome: CommandOutcome, zone_id: int | None = None) -> CommandResult:
         if not outcome.ok:
             raise ApiError(
-                409, outcome.code, outcome.message_ar, retry_after_seconds=outcome.retry_after_seconds
+                outcome.status, outcome.code, outcome.message_ar, retry_after_seconds=outcome.retry_after_seconds
             )
-        return CommandResult(ok=True, message_ar=outcome.message_ar, status=StatusResponse(**controller.status()))
+        return CommandResult(
+            ok=True, message_ar=outcome.message_ar, status=StatusResponse(**controller.status(zone_id))
+        )
 
-    def require_confirm(body: ConfirmRequest) -> None:
+    def require_confirm(body: ConfirmRequest | RebootRequest) -> None:
         if body.confirm is not True:
             raise ApiError(400, "confirmation_required", "هذا الإجراء يتطلب تأكيداً صريحاً (confirm: true).")
 
@@ -220,20 +241,23 @@ def create_app(
 
     api = APIRouter(prefix="/api", dependencies=[Depends(tick)], tags=["app"])
 
+    # --- status, control (the legacy routes act on the main zone unless zone_id is given)
+
     @api.get("/status", response_model=StatusResponse)
-    def get_status() -> dict:
-        return controller.status()
+    def get_status(zone_id: int | None = ZoneQuery, range: StatsRange = Query("weekly")) -> dict:  # noqa: A002
+        return controller.status(zone_id, range)
 
     @api.get("/sensors/latest", response_model=SensorReading)
-    def get_latest() -> dict:
-        reading = controller.latest_reading()
+    def get_latest(zone_id: int | None = ZoneQuery) -> dict:
+        reading = controller.latest_reading(zone_id)
         if reading is None:
             raise ApiError(404, "no_readings", "لا توجد قراءات من الحساسات بعد.")
         return reading
 
     @api.post("/mode", response_model=CommandResult)
     def set_mode(body: ModeRequest, request: Request) -> CommandResult:
-        return result(controller.set_auto_mode(body.auto, "admin", client_ip(request)))
+        zone = controller.require_zone(body.zone_id)
+        return result(controller.set_auto_mode(zone["id"], body.auto, "admin", client_ip(request)), zone["id"])
 
     @api.post("/pump/stop-all", response_model=CommandResult)
     def stop_all(request: Request) -> CommandResult:
@@ -241,27 +265,51 @@ def create_app(
 
     @api.post("/pump", response_model=CommandResult)
     def pump(body: PumpRequest, request: Request) -> CommandResult:
-        return result(controller.command_pump(body.pump, body.on, "admin", client_ip(request)))
+        zone = controller.require_zone(body.zone_id)
+        outcome = controller.command_pump(zone["id"], body.pump, body.pump_id, body.on, "admin", client_ip(request))
+        return result(outcome, zone["id"])
+
+    # --- plants
 
     @api.get("/plants", response_model=list[Plant])
-    def plants() -> list[dict]:
-        return controller.plants()
+    def plants(zone_id: int | None = ZoneQuery) -> list[dict]:
+        return controller.plants_view(zone_id)
+
+    @api.get("/plants/templates", response_model=list[PlantTemplate])
+    def plant_templates() -> list[dict]:
+        return controller.templates_view()
+
+    @api.post("/plants", response_model=Plant, status_code=201)
+    def create_plant(body: PlantCreate, request: Request) -> dict:
+        return controller.create_plant(body, "admin", client_ip(request))
+
+    @api.patch("/plants/{plant_id}", response_model=Plant)
+    def update_plant(
+        body: PlantUpdate, request: Request, plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")
+    ) -> dict:
+        return controller.update_plant(plant_id, body, "admin", client_ip(request))
 
     @api.post("/plants/active", response_model=CommandResult)
     def set_active_plant(body: ActivePlantRequest, request: Request) -> CommandResult:
-        if body.plant_id not in rules.PLANTS:
-            raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
-        return result(controller.set_active_plant(body.plant_id, "admin", client_ip(request)))
+        zone = controller.require_zone(body.zone_id)
+        outcome = controller.set_active_plant(zone["id"], body.plant_id, "admin", client_ip(request))
+        return result(outcome, zone["id"])
+
+    # --- statistics, weather, alerts
 
     @api.get("/stats", response_model=StatsResponse)
-    def stats(range: StatsRange = Query("daily")) -> dict:  # noqa: A002 - matches the API contract
-        return controller.stats_summary(range)
+    def stats(zone_id: int | None = ZoneQuery, range: StatsRange = Query("daily")) -> dict:  # noqa: A002
+        return controller.zone_stats(controller.require_zone(zone_id)["id"], range)
+
+    @api.get("/summary", response_model=SummaryResponse)
+    def summary(range: StatsRange = Query("daily")) -> dict:  # noqa: A002
+        return controller.summary(range)
 
     @api.get("/weather", response_model=WeatherInfo)
-    async def get_weather() -> dict:
+    async def get_weather(zone_id: int | None = ZoneQuery) -> dict:
         if controller.weather_sync:
             await weather.refresh()
-        return await run_in_threadpool(controller.weather_view)
+        return await run_in_threadpool(controller.weather_view, zone_id)
 
     @api.post("/settings/weather", response_model=CommandResult)
     async def weather_settings(body: WeatherSettingsRequest, request: Request) -> CommandResult:
@@ -271,8 +319,8 @@ def create_app(
         return result(outcome)
 
     @api.get("/alerts", response_model=list[Alert])
-    def alerts() -> list[dict]:
-        return controller.list_alerts()
+    def alerts(zone_id: int | None = Query(default=None, ge=1)) -> list[dict]:
+        return controller.list_alerts(zone_id)
 
     @api.post("/alerts/{alert_id}/ack", response_model=CommandResult)
     def ack_alert(request: Request, alert_id: str = Path(pattern=r"^[a-f0-9]{12}$")) -> CommandResult:
@@ -296,7 +344,7 @@ def create_app(
         detected = detect_image_type(data)
         if detected is None or detected != image.content_type:
             raise ApiError(415, "unsupported_media_type", "محتوى الملف ليس صورة JPEG أو PNG صالحة.")
-        if plant_id is not None and plant_id not in rules.PLANTS:
+        if plant_id is not None and not await run_in_threadpool(controller.plant_exists, plant_id):
             raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
         diagnosis = await run_in_threadpool(leaf_classifier.predict, data, plant_id)
         audit.log(
@@ -317,6 +365,8 @@ def create_app(
             analyzed_at=clock(),
         )
 
+    # --- system
+
     @api.post("/system/sync", response_model=CommandResult)
     async def system_sync(body: ConfirmRequest, request: Request) -> CommandResult:
         require_confirm(body)
@@ -325,27 +375,93 @@ def create_app(
         return result(await run_in_threadpool(controller.mark_sync, "admin", client_ip(request)))
 
     @api.post("/system/reboot", response_model=CommandResult)
-    def system_reboot(body: ConfirmRequest, request: Request) -> CommandResult:
+    def system_reboot(body: RebootRequest, request: Request) -> CommandResult:
         require_confirm(body)
-        return result(controller.reboot("admin", client_ip(request)))
+        return result(controller.reboot(body.device_id, "admin", client_ip(request)))
 
     @api.post("/mock/scenario", response_model=CommandResult)
     def mock_scenario(body: ScenarioRequest, request: Request) -> CommandResult:
-        return result(controller.set_scenario(body.scenario, "admin", client_ip(request)))
+        zone_id = controller.require_zone(body.zone_id)["id"] if body.zone_id is not None else None
+        return result(controller.set_scenario(body.scenario, zone_id, "admin", client_ip(request)), zone_id)
+
+    # --- devices, sensors, pumps
+
+    @api.post("/devices", response_model=DeviceCreated, status_code=201)
+    def register_device(body: DeviceCreate, request: Request) -> dict:
+        return controller.register_device(body.name, body.simulated, "admin", client_ip(request))
+
+    @api.get("/devices", response_model=list[DeviceInfo])
+    def list_devices() -> list[dict]:
+        return controller.list_devices()
+
+    @api.post("/sensors", response_model=SensorInfo, status_code=201)
+    def create_sensor(body: SensorCreate, request: Request) -> dict:
+        return controller.create_sensor(body, "admin", client_ip(request))
+
+    @api.get("/sensors", response_model=list[SensorInfo])
+    def list_sensors() -> list[dict]:
+        return controller.list_sensors()
+
+    @api.post("/pumps", response_model=PumpInfo, status_code=201)
+    def create_pump(body: PumpCreate, request: Request) -> dict:
+        return controller.create_pump(body, "admin", client_ip(request))
+
+    @api.get("/pumps", response_model=list[PumpInfo])
+    def list_pumps() -> list[dict]:
+        return controller.list_pumps()
+
+    @api.patch("/pumps/{pump_id}", response_model=PumpInfo)
+    def update_pump(body: PumpUpdate, request: Request, pump_id: int = Path(ge=1)) -> dict:
+        return controller.update_pump(pump_id, body, "admin", client_ip(request))
+
+    # --- zones
+
+    @api.post("/zones", response_model=ZoneInfo, status_code=201)
+    def create_zone(body: ZoneCreate, request: Request) -> dict:
+        return controller.create_zone(body, "admin", client_ip(request))
+
+    @api.get("/zones", response_model=list[ZoneInfo])
+    def list_zones() -> list[dict]:
+        return controller.list_zones()
+
+    @api.get("/zones/{zone_id}", response_model=ZoneInfo)
+    def get_zone(zone_id: int = Path(ge=1)) -> dict:
+        return controller.get_zone_view(zone_id)
+
+    @api.patch("/zones/{zone_id}", response_model=ZoneInfo)
+    def update_zone(body: ZoneUpdate, request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return controller.update_zone(zone_id, body, "admin", client_ip(request))
+
+    @api.get("/zones/{zone_id}/status", response_model=StatusResponse)
+    def zone_status(zone_id: int = Path(ge=1), range: StatsRange = Query("weekly")) -> dict:  # noqa: A002
+        return controller.status(zone_id, range)
+
+    @api.get("/zones/{zone_id}/stats", response_model=StatsResponse)
+    def zone_stats(zone_id: int = Path(ge=1), range: StatsRange = Query("daily")) -> dict:  # noqa: A002
+        return controller.zone_stats(controller.require_zone(zone_id)["id"], range)
+
+    @api.get("/zones/{zone_id}/water-need", response_model=WaterNeed)
+    async def zone_water_need(zone_id: int = Path(ge=1)) -> dict:
+        controller.require_zone(zone_id)
+        await weather.refresh()  # ET0 is needed even when weather sync for the AI is off
+        return await run_in_threadpool(controller.water_need, zone_id)
 
     # ------------------------------------------------------------ microcontroller API
 
     device_api = APIRouter(prefix="/api/device", dependencies=[Depends(require_device_token)], tags=["device"])
 
     @device_api.post("/readings", response_model=IngestResult)
-    def ingest(body: SensorReadingIn, request: Request) -> IngestResult:
-        controller.ingest(body, client_ip(request))
-        return IngestResult(accepted=True, commands=DeviceCommands(**controller.device_commands()))
+    def ingest(body: SensorReadingIn, request: Request, device: dict = Depends(require_device_token)) -> IngestResult:
+        sensor_id = controller.ingest(device, body.sensor_id, body, client_ip(request))
+        return IngestResult(
+            accepted=True, sensor_id=sensor_id, commands=DeviceCommands(**controller.device_commands(device["id"]))
+        )
 
     @device_api.get("/commands", response_model=DeviceCommands)
-    def commands() -> dict:
+    def commands(device: dict = Depends(require_device_token)) -> dict:
         controller.tick()
-        return controller.device_commands()
+        controller.heartbeat(device["id"])
+        return controller.device_commands(device["id"])
 
     app.include_router(api)
     app.include_router(device_api)
