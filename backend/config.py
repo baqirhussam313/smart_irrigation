@@ -100,7 +100,7 @@ class Settings:
     def validate(self) -> None:
         for label, secret in (("API_KEY", self.api_key), ("DEVICE_TOKEN", self.device_token)):
             if secret.strip().lower() in _PLACEHOLDER_SECRETS:
-                raise ConfigError(f"{label} is not set. Copy .env.example to .env and set a strong value.")
+                raise ConfigError(f"{label} is not set. Run 'python setup_env.py' to generate backend/.env with random secrets.")
             if len(secret) < MIN_SECRET_LENGTH:
                 raise ConfigError(f"{label} must be at least {MIN_SECRET_LENGTH} characters long.")
             if not secret.isascii():

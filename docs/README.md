@@ -49,19 +49,15 @@ python -m venv .venv
 # Linux/macOS:  source .venv/bin/activate
 pip install -r requirements.txt
 
-cp .env.example .env          # Windows: copy .env.example .env
+python setup_env.py           # creates .env with random API_KEY and DEVICE_TOKEN
 ```
 
-Edit `.env` and set two different random secrets (at least 24 characters):
-
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
+`setup_env.py` generates the secrets for you; do not type or copy keys from the documentation, and never commit `.env`. It refuses to overwrite an existing `.env` (use `--force` to rotate; old keys then stop working).
 
 | Variable | Purpose |
 |---|---|
 | `API_KEY` | Key the app sends in `X-API-Key`. Enter it once in the app's Settings. |
-| `DEVICE_TOKEN` | Token of the built-in main device. Other devices get their own token from `POST /api/devices`. It cannot call app endpoints. |
+| `DEVICE_TOKEN` | Generated. Token of the built-in main device only; do not put it on real hardware. Every real device gets its own token from `POST /api/devices` (see "Register your device" below). |
 | `DB_FILE` | SQLite database (default `data/irrigation.db`). Back this file up. |
 | `DEVICE_MODE` | `mock` (simulated sensors) or `real` (readings from the device). |
 | `CORS_ORIGINS` | Allowed browser origins, comma-separated. `*` is refused. |
@@ -69,6 +65,16 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 | `WEATHER_SOURCE` | `open-meteo` (free, no key) or `mock` (offline). |
 
 The server refuses to start with missing, short or equal secrets.
+
+### Register your device
+
+Each microcontroller has its own token, created through the API with the user key (`API_KEY` from `.env`). Start the server first (below), then:
+
+```bash
+curl -s -X POST http://localhost:8000/api/devices \n  -H "X-API-Key: <API_KEY from .env>" -H "Content-Type: application/json" \n  -d '{"name": "north field"}'
+```
+
+The response contains `device_id`, `sensor_ids` and `token`. **The token is shown only once**: put it in the device firmware as the `X-Device-Token` header and do not store it anywhere else. The server keeps only a hash, so a lost token cannot be recovered; register a new device instead. Then add the device's pumps and create a zone (section 2b). The device sends readings to `POST /api/device/readings` and polls `GET /api/device/commands` with that header; the user key does not work on these routes.
 
 Run, listening on every interface so a phone on the same Wi-Fi can reach it:
 
@@ -108,7 +114,7 @@ works with no backend at all.
 
 ## 2b. Zones, devices and plants (multi-zone)
 
-A fresh database contains one **main zone** with one simulated or `DEVICE_TOKEN` device, one sensor and a water and a fertilizer pump, so the single-garden flow above works unchanged. To add another irrigated area:
+A fresh database contains one **main zone** with a built-in device (simulated in mock mode), one sensor and a water and a fertilizer pump. For real hardware, register your own device as described above instead of using the built-in one. To add another irrigated area:
 
 ```bash
 KEY=<API_KEY>; H="X-API-Key: $KEY"; J="Content-Type: application/json"
