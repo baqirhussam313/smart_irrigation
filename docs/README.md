@@ -1,0 +1,189 @@
+# نظام الري الذكي المستدام — Smart Irrigation System
+
+IoT + AI irrigation for college gardens. Soil moisture and NPK sensors on a
+microcontroller (Wi-Fi / SIM) report to a FastAPI backend. A rule engine decides
+when to run the water and fertilizer pumps for the selected plant. A Flutter app
+(Arabic, RTL, dark mode) is the monitoring and control interface.
+
+No hardware is needed: the whole system runs on simulated data.
+
+```
+smart_irrigation/
+├── lib/                 Flutter app (Clean Architecture)
+│   ├── app/             app shell, theme, routes, env config
+│   ├── core/            HTTP client, Result, AppException, validators
+│   ├── models/          SensorReading, Plant, IrrigationStatus, WeeklyStats, Alert, ...
+│   ├── services/        ApiService, MockApiService, ServiceLocator, notifications, PDF
+│   ├── providers/       ChangeNotifier state (provider package)
+│   ├── screens/         dashboard, plants, statistics, settings
+│   └── widgets/         gauge, pump tiles, cards, banner, bottom nav ...
+├── test/                Flutter unit + widget tests
+├── assets/fonts/        Tajawal (SIL OFL) for offline Arabic UI and PDF
+├── backend/             FastAPI server
+│   ├── main.py          routes, middleware, error handling
+│   ├── config.py        settings from .env
+│   ├── models.py        pydantic schemas (strict validation)
+│   ├── security.py      API key / device token, rate limit, headers, audit log
+│   ├── rules.py         plant profiles, pump safety, AI rules, anomaly rules
+│   ├── controller.py    system state and control loop
+│   ├── mock_device.py   simulated sensors and anomaly scenarios
+│   ├── weather.py       Open-Meteo client with 15 min cache
+│   ├── scanner.py       leaf-disease classifier interface + mock model
+│   ├── stats.py         water / fertilizer accounting
+│   └── tests/           pytest suite
+└── docs/                this file and API.md
+```
+
+---
+
+## 1. Backend
+
+Requirements: Python 3.11+ (tested on 3.14).
+
+```bash
+cd backend
+python -m venv .venv
+# Windows:  .venv\Scripts\activate
+# Linux/macOS:  source .venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env          # Windows: copy .env.example .env
+```
+
+Edit `.env` and set two different random secrets (at least 24 characters):
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+| Variable | Purpose |
+|---|---|
+| `API_KEY` | Key the app sends in `X-API-Key`. Enter it once in the app's Settings. |
+| `DEVICE_TOKEN` | Key the microcontroller sends in `X-Device-Token`. It cannot call app endpoints. |
+| `DEVICE_MODE` | `mock` (simulated sensors) or `real` (readings from the device). |
+| `CORS_ORIGINS` | Allowed browser origins, comma-separated. `*` is refused. |
+| `SIMULATE_ANOMALY` | Mock scenario at startup: `none`, `leak`, `pump_failure`, `offline`, `out_of_range`, `low_battery`, `rain`, `random`. |
+| `WEATHER_SOURCE` | `open-meteo` (free, no key) or `mock` (offline). |
+
+The server refuses to start with missing, short or equal secrets.
+
+Run, listening on every interface so a phone on the same Wi-Fi can reach it:
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000 --no-server-header
+```
+
+- Health check: `http://localhost:8000/health`
+- Interactive docs: `http://localhost:8000/docs` (set `ENABLE_DOCS=false` in production)
+- Control log: `backend/logs/control.log` (one JSON line per action: who, what, when, result; no secrets)
+
+Tests:
+
+```bash
+cd backend
+python -m pytest -q
+```
+
+## 2. Flutter app
+
+Requirements: Flutter 3.47+ (Dart 3.13), Android SDK for Android builds.
+
+```bash
+flutter pub get
+flutter run                  # pick an emulator or a connected phone
+flutter analyze
+flutter test
+```
+
+The app starts in **mock mode**: it runs a full simulation inside the app, so it
+works with no backend at all.
+
+> **Windows:** building with plugins needs symlink support. Enable
+> *Settings → System → For developers → Developer Mode* once
+> (`start ms-settings:developers`).
+
+## 3. Switching mock / real
+
+There are two independent switches:
+
+| Switch | Where | `mock` | `real` |
+|---|---|---|---|
+| App data source | App → الإعدادات → "وضع المحاكاة" (default on) | `MockApiService` inside the app, no server needed | Calls the FastAPI backend at the base URL |
+| Device source | `backend/.env` → `DEVICE_MODE` | `mock_device.py` simulates the sensors | Readings come from the microcontroller via `POST /api/device/readings` |
+
+A typical demo: app in *real* mode, backend in `DEVICE_MODE=mock`. When the
+hardware is ready, change `DEVICE_MODE=real` and restart the backend. Nothing
+in the app changes.
+
+To demo alerts while the backend runs in mock mode:
+
+```bash
+curl -X POST http://localhost:8000/api/mock/scenario \
+  -H "X-API-Key: <API_KEY>" -H "Content-Type: application/json" \
+  -d '{"scenario": "leak"}'
+```
+
+Then start the water pump from the app. After about 90 s the backend raises a
+`pipe_leak` alert and stops the pump. `{"scenario": "rain"}` forces an 80 % rain
+probability so the AI shows "تم تأجيل الري بسبب احتمال مطر 80%".
+
+## 4. Connecting the app to the backend
+
+1. Start the backend with `--host 0.0.0.0`.
+2. In the app open **الإعدادات**:
+   - Turn **وضع المحاكاة** off.
+   - **Base URL**:
+     - Android emulator: `http://10.0.2.2:8000` (default)
+     - Physical phone: `http://<computer LAN IP>:8000`, for example `http://192.168.1.10:8000`.
+       Find the IP with `ipconfig` (Windows) or `ip addr` (Linux). Phone and computer must be on the same Wi-Fi, and the firewall must allow port 8000.
+   - Paste the `API_KEY` from `backend/.env` into **مفتاح API** and save it. It is stored in `flutter_secure_storage`, never in code.
+   - Tap **اختبار الاتصال**.
+
+You can also set the default URL at build time:
+`flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000`.
+
+**HTTP vs HTTPS:** debug builds allow `http://` (debug-only network security
+config). Release builds accept only `https://`; the URL validator enforces this
+too. Put the backend behind HTTPS (reverse proxy) for release.
+
+## 5. What is mocked vs real
+
+| Part | Status | Notes |
+|---|---|---|
+| Soil moisture / NPK / temperature / reservoir / battery sensors | **Mocked** | `backend/mock_device.py`; real device posts to `/api/device/readings` |
+| Pump hardware | **Mocked** | Real device polls `/api/device/commands` for on/off and remaining seconds |
+| Pump safety (max run, cooldown, daily caps, dry-run, offline block, emergency stop) | **Real** | `backend/rules.py`, enforced on every command |
+| AI irrigation rules per plant (moisture band, NPK deficit, rain postponement, heat) | **Real** | Rule engine, not a trained model |
+| Anomaly detection (leak, pump failure, offline, out of range, low battery) | **Real** | Rules on live data; scenarios are simulated |
+| Weather | **Real** | Open-Meteo through the backend, cached 15 min (`WEATHER_SOURCE=mock` for offline) |
+| Leaf disease diagnosis | **Mocked** | `MockLeafClassifier`, deterministic per image; swap in a CV model implementing `LeafDiseaseClassifier` |
+| Historical statistics before the server started | **Mocked** | 8 weeks of seeded history in mock mode; live usage is real |
+| Authentication, rate limit, validation, audit log | **Real** | |
+| Local notifications, PDF report, image picker | **Real** | |
+| App "mock mode" | **Mocked** | Full in-app simulation using the same safety numbers |
+
+## 6. Pump safety limits
+
+| Pump | Max single run | Cooldown | Flow | Daily cap |
+|---|---|---|---|---|
+| Water | 10 min | 5 min | 12 L/min | 300 L |
+| Fertilizer | 2 min | 30 min | 0.5 L/min | 3 L |
+
+- The water pump is refused when the reservoir is below 15 % (dry-run protection).
+- All starts are refused while the device is offline. Running pumps stop when it goes offline.
+- Manual starts are refused while AI auto mode is on. Stopping is always allowed.
+- `POST /api/pump/stop-all` is always allowed and is never rate limited.
+- A run is shortened automatically so it never exceeds the remaining daily cap.
+- Every refusal returns HTTP 409 with an Arabic reason, for example the cooldown time left.
+
+The "water saved" counter compares actual use with a fixed schedule of
+2 runs × 10 min × 12 L/min = 240 L per day.
+
+## 7. Known limitations
+
+- Backend state (pump counters, alerts, statistics) is in memory. Only mode, active plant and weather sync survive a restart (`backend/data/state.json`).
+- The rate limiter and state are per process: run uvicorn with one worker.
+- The leaf scanner returns mock results until a real model is plugged in.
+- The device must enforce `*_remaining_seconds` locally as a hard stop in case it loses contact with the server.
+- Upload size is checked from `Content-Length` and while reading the file. A reverse proxy should also cap request bodies.
+- Arabic font: Tajawal is bundled. google_fonts loads it from assets, so no network is needed.

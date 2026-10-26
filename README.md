@@ -1,17 +1,20 @@
-# smart_irrigation
+# نظام الري الذكي المستدام — Smart Irrigation System
 
-A new Flutter project.
+Graduation project: IoT + AI irrigation for college gardens.
+Flutter app (Arabic, RTL, dark) + FastAPI backend. Runs fully on simulated data.
 
-## Getting Started
+- Setup, run, mock/real switch, phone connection: [docs/README.md](docs/README.md)
+- API contract: [docs/API.md](docs/API.md)
+- Project rules: [CLAUDE.md](CLAUDE.md)
 
-This project is a starting point for a Flutter application.
+Quick start:
 
-A few resources to get you started if this is your first Flutter project:
+```bash
+# backend
+cd backend && python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
+cp .env.example .env   # then set API_KEY and DEVICE_TOKEN
+.venv/Scripts/uvicorn main:app --host 0.0.0.0 --port 8000 --no-server-header
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+# app (starts in in-app mock mode)
+flutter pub get && flutter run
+```
