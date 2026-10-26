@@ -66,5 +66,15 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>يستخدم التطبيق الكاميرا لتصوير أوراق النباتات وفحص الأمراض.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يستخدم التطبيق معرض الصور لاختيار صورة ورقة النبات وفحصها.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Allows http:// only to local-network hosts (the FastAPI server on the LAN). -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

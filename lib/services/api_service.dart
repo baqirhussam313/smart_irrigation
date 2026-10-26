@@ -1,0 +1,177 @@
+import 'package:flutter/foundation.dart';
+
+import '../core/app_exception.dart';
+import '../core/http_client.dart';
+import '../core/json.dart';
+import '../core/result.dart';
+import '../models/alert.dart';
+import '../models/irrigation_status.dart';
+import '../models/plant.dart';
+import '../models/scan_result.dart';
+import '../models/sensor_reading.dart';
+import '../models/weather_info.dart';
+import '../models/weekly_stats.dart';
+
+/// Contract shared by the real backend client and the in-app mock.
+abstract interface class IrrigationApi {
+  bool get isMock;
+
+  Future<Result<bool>> checkHealth();
+  Future<Result<IrrigationStatus>> getStatus();
+  Future<Result<SensorReading>> getLatestReading();
+  Future<Result<CommandResult>> setAutoMode(bool auto);
+  Future<Result<CommandResult>> setPump(PumpType pump, bool on);
+  Future<Result<CommandResult>> stopAllPumps();
+  Future<Result<List<Plant>>> getPlants();
+  Future<Result<CommandResult>> setActivePlant(String plantId);
+  Future<Result<WeeklyStats>> getStats(StatsRange range);
+  Future<Result<WeatherInfo>> getWeather();
+  Future<Result<CommandResult>> setWeatherSync(bool enabled);
+  Future<Result<List<Alert>>> getAlerts();
+  Future<Result<CommandResult>> acknowledgeAlert(String alertId);
+  Future<Result<ScanResult>> scanLeaf(
+    Uint8List bytes, {
+    required String filename,
+    required String contentType,
+    String? plantId,
+  });
+  Future<Result<CommandResult>> syncSystem();
+  Future<Result<CommandResult>> rebootHardware();
+
+  void dispose();
+}
+
+/// Real backend client (FastAPI). All calls go through [ApiHttpClient].
+class ApiService implements IrrigationApi {
+  ApiService(this._http);
+
+  final ApiHttpClient _http;
+
+  @override
+  bool get isMock => false;
+
+  Result<T> _parse<T>(Result<dynamic> raw, T Function(Map<String, dynamic>) parse) {
+    return switch (raw) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) => _safe(() => parse(asMap(value))),
+    };
+  }
+
+  Result<List<T>> _parseList<T>(Result<dynamic> raw, T Function(Map<String, dynamic>) parse) {
+    return switch (raw) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) => _safe(() => asList(value).map((e) => parse(asMap(e))).toList()),
+    };
+  }
+
+  Result<T> _safe<T>(T Function() build) {
+    try {
+      return Result.success(build());
+    } on TypeError {
+      return Result.failure(AppException.invalidResponse());
+    } on FormatException {
+      return Result.failure(AppException.invalidResponse());
+    }
+  }
+
+  @override
+  Future<Result<bool>> checkHealth() async {
+    final raw = await _http.get('/health', auth: false);
+    return _parse(raw, (json) => json['status'] == 'ok');
+  }
+
+  @override
+  Future<Result<IrrigationStatus>> getStatus() async =>
+      _parse(await _http.get('/api/status'), IrrigationStatus.fromJson);
+
+  @override
+  Future<Result<SensorReading>> getLatestReading() async =>
+      _parse(await _http.get('/api/sensors/latest'), SensorReading.fromJson);
+
+  @override
+  Future<Result<CommandResult>> setAutoMode(bool auto) async =>
+      _parse(await _http.post('/api/mode', body: {'auto': auto}), CommandResult.fromJson);
+
+  @override
+  Future<Result<CommandResult>> setPump(PumpType pump, bool on) async => _parse(
+        await _http.post('/api/pump', body: {'pump': pump.apiName, 'on': on}),
+        CommandResult.fromJson,
+      );
+
+  @override
+  Future<Result<CommandResult>> stopAllPumps() async =>
+      _parse(await _http.post('/api/pump/stop-all'), CommandResult.fromJson);
+
+  @override
+  Future<Result<List<Plant>>> getPlants() async =>
+      _parseList(await _http.get('/api/plants'), Plant.fromJson);
+
+  @override
+  Future<Result<CommandResult>> setActivePlant(String plantId) async => _parse(
+        await _http.post('/api/plants/active', body: {'plant_id': plantId}),
+        CommandResult.fromJson,
+      );
+
+  @override
+  Future<Result<WeeklyStats>> getStats(StatsRange range) async => _parse(
+        await _http.get('/api/stats', query: {'range': range.apiName}),
+        WeeklyStats.fromJson,
+      );
+
+  @override
+  Future<Result<WeatherInfo>> getWeather() async =>
+      _parse(await _http.get('/api/weather'), WeatherInfo.fromJson);
+
+  @override
+  Future<Result<CommandResult>> setWeatherSync(bool enabled) async => _parse(
+        await _http.post('/api/settings/weather', body: {'enabled': enabled}),
+        CommandResult.fromJson,
+      );
+
+  @override
+  Future<Result<List<Alert>>> getAlerts() async =>
+      _parseList(await _http.get('/api/alerts'), Alert.fromJson);
+
+  @override
+  Future<Result<CommandResult>> acknowledgeAlert(String alertId) async {
+    if (!RegExp(r'^[a-f0-9]{12}$').hasMatch(alertId)) {
+      return Result.failure(
+        const AppException(AppErrorType.validation, 'معرّف التنبيه غير صالح.'),
+      );
+    }
+    return _parse(await _http.post('/api/alerts/$alertId/ack'), CommandResult.fromJson);
+  }
+
+  @override
+  Future<Result<ScanResult>> scanLeaf(
+    Uint8List bytes, {
+    required String filename,
+    required String contentType,
+    String? plantId,
+  }) async {
+    final raw = await _http.postMultipart(
+      '/api/scan',
+      field: 'image',
+      bytes: bytes,
+      filename: filename,
+      contentType: contentType,
+      fields: {'plant_id': ?plantId},
+    );
+    return _parse(raw, ScanResult.fromJson);
+  }
+
+  @override
+  Future<Result<CommandResult>> syncSystem() async => _parse(
+        await _http.post('/api/system/sync', body: {'confirm': true}),
+        CommandResult.fromJson,
+      );
+
+  @override
+  Future<Result<CommandResult>> rebootHardware() async => _parse(
+        await _http.post('/api/system/reboot', body: {'confirm': true}),
+        CommandResult.fromJson,
+      );
+
+  @override
+  void dispose() => _http.close();
+}

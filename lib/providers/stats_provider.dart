@@ -1,0 +1,92 @@
+import 'package:flutter/foundation.dart';
+
+import '../core/app_exception.dart';
+import '../core/result.dart';
+import '../models/plant.dart';
+import '../models/weekly_stats.dart';
+import '../services/service_locator.dart';
+
+/// Statistics screen state and the sustainability PDF export.
+class StatsProvider extends ChangeNotifier {
+  StatsProvider(this._locator) {
+    _locator.addListener(_onApiChanged);
+  }
+
+  final ServiceLocator _locator;
+
+  StatsRange _range = StatsRange.daily;
+  final Map<StatsRange, WeeklyStats> _cache = {};
+  bool _loading = false;
+  bool _exporting = false;
+  AppException? _error;
+  bool _disposed = false;
+
+  StatsRange get range => _range;
+  WeeklyStats? get stats => _cache[_range];
+  bool get loading => _loading;
+  bool get exporting => _exporting;
+  AppException? get error => _error;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void _onApiChanged() {
+    _cache.clear();
+    load();
+  }
+
+  Future<void> setRange(StatsRange range) async {
+    if (_range == range) return;
+    _range = range;
+    _notify();
+    await load();
+  }
+
+  Future<void> load() async {
+    _loading = true;
+    _notify();
+    final result = await _locator.api.getStats(_range);
+    switch (result) {
+      case Success(:final value):
+        _cache[_range] = value;
+        _error = null;
+      case Failure(:final error):
+        _error = error;
+    }
+    _loading = false;
+    _notify();
+  }
+
+  /// Builds the PDF, then shares it (share = true) or opens the print / save-as dialog.
+  Future<Result<String>> exportReport({required bool share, Plant? plant}) async {
+    final data = stats;
+    if (data == null) {
+      return Result.failure(const AppException(AppErrorType.unknown, 'لا توجد بيانات لتصديرها بعد.'));
+    }
+    _exporting = true;
+    _notify();
+    try {
+      final reports = _locator.reports;
+      final built = await reports.build(stats: data, plant: plant, mockMode: _locator.settings.mockMode);
+      switch (built) {
+        case Failure(:final error):
+          return Result.failure(error);
+        case Success(:final value):
+          final name = reports.fileName(DateTime.now());
+          final sent = share ? await reports.share(value, name) : await reports.printOrSave(value, name);
+          return sent.map((_) => 'تم إنشاء تقرير الاستدامة ($name).');
+      }
+    } finally {
+      _exporting = false;
+      _notify();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _locator.removeListener(_onApiChanged);
+    super.dispose();
+  }
+}
