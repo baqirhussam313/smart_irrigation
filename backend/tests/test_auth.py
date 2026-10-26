@@ -107,3 +107,66 @@ def test_audit_log_records_actions_without_secrets(client, tmp_path):
     assert '"actor": "admin"' in log_text
     assert API_KEY not in log_text
     assert DEVICE_TOKEN not in log_text
+
+
+# ---------------------------------------------------------------- key separation
+
+DEVICE_ROUTES = [
+    ("post", "/api/device/readings", good_reading()),
+    ("get", "/api/device/commands", None),
+]
+USER_ROUTES = [
+    ("get", "/api/status", None),
+    ("get", "/api/zones", None),
+    ("post", "/api/pump", {"pump": "water", "on": False}),
+    ("post", "/api/devices", {"name": "x"}),
+    ("post", "/api/pump/stop-all", None),
+]
+
+
+def _send(client, method, path, body, headers):
+    if body is None:
+        return getattr(client, method)(path, headers=headers)
+    return getattr(client, method)(path, json=body, headers=headers)
+
+
+def test_user_key_is_rejected_on_every_device_route(client):
+    """The user (admin) key never works on /api/device/*, wherever it is placed."""
+    placements = [
+        {"X-API-Key": API_KEY},
+        {"X-Device-Token": API_KEY},
+        {"X-API-Key": API_KEY, "X-Device-Token": API_KEY},
+        {"X-API-Key": API_KEY, "X-Device-Token": "x" * 40},
+    ]
+    for method, path, body in DEVICE_ROUTES:
+        for headers in placements:
+            response = _send(client, method, path, body, headers)
+            assert response.status_code == 401, (path, headers)
+            assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_device_token_is_rejected_on_every_user_route(client):
+    """Neither the built-in device token nor a registered device's token works on user routes."""
+    registered = client.post("/api/devices", json={"name": "حقل"}, headers=ADMIN).json()["token"]
+    for token in (DEVICE_TOKEN, registered):
+        placements = [
+            {"X-API-Key": token},
+            {"X-Device-Token": token},
+            {"X-API-Key": token, "X-Device-Token": token},
+        ]
+        for method, path, body in USER_ROUTES:
+            for headers in placements:
+                response = _send(client, method, path, body, headers)
+                assert response.status_code == 401, (path, headers)
+
+
+def test_device_routes_accept_only_the_token_header(client):
+    registered = client.post("/api/devices", json={"name": "حقل"}, headers=ADMIN).json()["token"]
+    for token in (DEVICE_TOKEN, registered):
+        ok = client.post("/api/device/readings", json=good_reading(), headers={"X-Device-Token": token})
+        assert ok.status_code == 200
+        # a valid token in the user-key header is not enough
+        assert client.get("/api/device/commands", headers={"X-API-Key": token}).status_code == 401
+        # sending the user key next to a valid token does not widen what the token can do
+        both = client.get("/api/status", headers={"X-Device-Token": token, "X-API-Key": token})
+        assert both.status_code == 401

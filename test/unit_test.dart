@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -156,6 +157,18 @@ void main() {
       expect(result.errorOrNull?.type, AppErrorType.network);
     });
 
+    test('only the user API key is ever sent, never a device token', () async {
+      late http.Request captured;
+      final api = build(MockClient((request) async {
+        captured = request;
+        return http.Response('{"status":"ok"}', 200);
+      }));
+      await api.getStatus();
+      await api.setPump(PumpType.water, false);
+      expect(captured.headers.keys.map((k) => k.toLowerCase()), isNot(contains('x-device-token')));
+      expect(captured.headers['X-API-Key'], _testKey);
+    });
+
     test('missing API key fails before any request', () async {
       var called = false;
       final api = build(MockClient((_) async {
@@ -252,5 +265,17 @@ void main() {
       expect(weekly.waterSavedLiters, greaterThan(0));
       expect(daily.points.last.label, 'اليوم');
     });
+  });
+
+  test('the app source never references a device token', () {
+    final offenders = <String>[];
+    for (final entity in Directory('lib').listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      final text = entity.readAsStringSync().toLowerCase();
+      if (text.contains('device_token') || text.contains('x-device-token') || text.contains('devicetoken')) {
+        offenders.add(entity.path);
+      }
+    }
+    expect(offenders, isEmpty);
   });
 }
