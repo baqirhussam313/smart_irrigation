@@ -7,6 +7,7 @@ import '../core/app_exception.dart';
 import '../core/result.dart';
 import '../models/alert.dart';
 import '../models/irrigation_status.dart';
+import '../models/overview.dart';
 import '../models/sensor_reading.dart';
 import '../models/weather_info.dart';
 import '../services/service_locator.dart';
@@ -26,13 +27,12 @@ class DashboardProvider extends ChangeNotifier {
   SensorReading? _reading;
   WeatherInfo? _weather;
   List<Alert> _alerts = const [];
+  List<ZoneOverview> _zones = const [];
   AppException? _error;
   bool _loading = false;
   bool _refreshing = false;
-  final Set<PumpType> _pendingPumps = {};
-  bool _modePending = false;
+  final Set<String> _pending = {};
   Timer? _timer;
-  int _tick = 0;
   final Set<String> _notifiedAlertIds = {};
   bool _alertsPrimed = false;
   bool _disposed = false;
@@ -40,15 +40,27 @@ class DashboardProvider extends ChangeNotifier {
   /// Fires when a connection error first appears so the shell can show a snackbar once.
   final ValueNotifier<AppException?> errorEvents = ValueNotifier(null);
 
+  /// The main (first) zone: it feeds the big gauge card at the top of the home page.
   IrrigationStatus? get status => _status;
   SensorReading? get reading => _reading;
   WeatherInfo? get weather => _weather;
   List<Alert> get alerts => _alerts;
   List<Alert> get activeAlerts => _alerts.where((a) => a.active).toList();
+  List<ZoneOverview> get zones => _zones;
+  ZoneOverview? zoneOverview(int zoneId) {
+    for (final z in _zones) {
+      if (z.zone.id == zoneId) return z;
+    }
+    return null;
+  }
+
   AppException? get error => _error;
   bool get loading => _loading;
-  bool get modePending => _modePending;
-  bool isPumpPending(PumpType pump) => _pendingPumps.contains(pump);
+
+  static String _autoKey(int zoneId) => 'auto:$zoneId';
+  static String _pumpKey(int zoneId, PumpState pump) => 'pump:$zoneId:${pump.pumpId ?? pump.pump.apiName}';
+  bool isAutoPending(int zoneId) => _pending.contains(_autoKey(zoneId));
+  bool isPumpPending(int zoneId, PumpState pump) => _pending.contains(_pumpKey(zoneId, pump));
 
   LinkState get connection {
     if (_error != null && _error!.isConnectivity) return LinkState.unreachable;
@@ -72,6 +84,7 @@ class DashboardProvider extends ChangeNotifier {
     _reading = null;
     _weather = null;
     _alerts = const [];
+    _zones = const [];
     _error = null;
     _notifiedAlertIds.clear();
     _alertsPrimed = false;
@@ -83,6 +96,7 @@ class DashboardProvider extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// One request (`GET /api/overview`) refreshes the whole home page.
   Future<void> refresh({bool silent = false}) async {
     if (_refreshing) return;
     _refreshing = true;
@@ -92,36 +106,21 @@ class DashboardProvider extends ChangeNotifier {
     }
     final api = _locator.api;
     try {
-      final includeWeather = _weather == null || _tick % 6 == 0 || !silent;
-      _tick++;
-      final results = await Future.wait<Result<Object>>([
-        api.getStatus(),
-        api.getLatestReading(),
-        api.getAlerts(),
-        if (includeWeather) api.getWeather(),
-      ]);
+      final result = await api.getOverview();
       if (_disposed || !identical(api, _locator.api)) return;
-
-      AppException? firstError;
-      final statusResult = results[0] as Result<IrrigationStatus>;
-      switch (statusResult) {
-        case Success(:final value):
-          _status = value;
-        case Failure(:final error):
-          firstError = error;
-      }
-      final readingResult = results[1] as Result<SensorReading>;
-      if (readingResult case Success(:final value)) _reading = value;
-      final alertsResult = results[2] as Result<List<Alert>>;
-      if (alertsResult case Success(:final value)) _handleAlerts(value);
-      if (includeWeather) {
-        final weatherResult = results[3] as Result<WeatherInfo>;
-        if (weatherResult case Success(:final value)) _weather = value;
-      }
-
       final hadError = _error != null;
-      _error = firstError;
-      if (firstError != null && !hadError) errorEvents.value = firstError;
+      switch (result) {
+        case Success(:final value):
+          _status = value.status;
+          _reading = value.reading;
+          _weather = value.weather;
+          _zones = value.zones;
+          _handleAlerts(value.alerts);
+          _error = null;
+        case Failure(:final error):
+          _error = error;
+          if (!hadError) errorEvents.value = error;
+      }
     } finally {
       _refreshing = false;
       _loading = false;
@@ -142,46 +141,61 @@ class DashboardProvider extends ChangeNotifier {
     _alertsPrimed = true;
   }
 
-  Future<Result<CommandResult>> setAutoMode(bool auto) async {
-    _modePending = true;
-    _notify();
-    final result = await _locator.api.setAutoMode(auto);
-    _modePending = false;
-    _apply(result);
-    return result;
-  }
+  Future<Result<CommandResult>> setZoneAuto(int zoneId, bool auto) =>
+      _command(_autoKey(zoneId), zoneId, () => _locator.api.setAutoMode(auto, zoneId: zoneId));
 
-  Future<Result<CommandResult>> setPump(PumpType pump, bool on) async {
-    _pendingPumps.add(pump);
-    _notify();
-    final result = await _locator.api.setPump(pump, on);
-    _pendingPumps.remove(pump);
-    _apply(result);
-    return result;
-  }
+  Future<Result<CommandResult>> setZonePump(int zoneId, PumpState pump, bool on) => _command(
+        _pumpKey(zoneId, pump),
+        zoneId,
+        () => _locator.api.setPump(pump.pump, on, zoneId: zoneId, pumpId: pump.pumpId),
+      );
 
+  /// Emergency stop of one zone's pumps.
+  Future<Result<CommandResult>> stopZone(int zoneId) =>
+      _command('stop:$zoneId', zoneId, () => _locator.api.stopAllPumps(zoneId: zoneId));
+
+  /// Global emergency stop: every pump in every zone.
   Future<Result<CommandResult>> stopAll() async {
     final result = await _locator.api.stopAllPumps();
-    _apply(result);
+    if (result.isSuccess) refresh(silent: true);
+    _notify();
     return result;
+  }
+
+  Future<Result<CommandResult>> _command(
+    String key,
+    int zoneId,
+    Future<Result<CommandResult>> Function() send,
+  ) async {
+    _pending.add(key);
+    _notify();
+    final result = await send();
+    _pending.remove(key);
+    if (result case Success(:final value)) {
+      _applyZoneStatus(zoneId, value.status);
+      _error = null;
+      refresh(silent: true);
+    }
+    _notify();
+    return result;
+  }
+
+  /// Shows the command's new zone status at once; the next overview confirms it.
+  void _applyZoneStatus(int zoneId, IrrigationStatus status) {
+    _zones = [
+      for (final z in _zones)
+        if (z.zone.id == zoneId)
+          z.withStatus(status.copyWith(zoneId: zoneId, zoneName: z.zone.name))
+        else
+          z,
+    ];
+    if (_zones.isNotEmpty && _zones.first.zone.id == zoneId) _status = _zones.first.status;
   }
 
   Future<Result<CommandResult>> acknowledgeAlert(String id) async {
     final result = await _locator.api.acknowledgeAlert(id);
-    if (result.isSuccess) {
-      final alerts = await _locator.api.getAlerts();
-      if (alerts case Success(:final value)) _alerts = value;
-    }
-    _apply(result);
+    if (result.isSuccess) await refresh(silent: true);
     return result;
-  }
-
-  void _apply(Result<CommandResult> result) {
-    if (result case Success(:final value)) {
-      _status = value.status;
-      _error = null;
-    }
-    _notify();
   }
 
   @override

@@ -67,7 +67,7 @@ def test_scan_requires_auth(client):
 
 
 def test_rate_limit_returns_429(make_client):
-    c = make_client(rate_limit="5/minute")
+    c = make_client(rate_limit_key="5/minute")
     codes = [c.get("/api/status", headers=ADMIN).status_code for _ in range(7)]
     assert codes[:5] == [200] * 5
     assert codes[5:] == [429, 429]
@@ -75,7 +75,7 @@ def test_rate_limit_returns_429(make_client):
 
 
 def test_emergency_stop_is_exempt_from_rate_limit(make_client):
-    c = make_client(rate_limit="2/minute")
+    c = make_client(rate_limit="2/minute", rate_limit_key="2/minute")
     for _ in range(4):
         assert c.post("/api/pump/stop-all", headers=ADMIN).status_code == 200
 
@@ -170,3 +170,33 @@ def test_device_routes_accept_only_the_token_header(client):
         # sending the user key next to a valid token does not widen what the token can do
         both = client.get("/api/status", headers={"X-Device-Token": token, "X-API-Key": token})
         assert both.status_code == 401
+
+
+def test_authenticated_client_is_not_limited_at_100_requests_per_minute(make_client):
+    c = make_client(rate_limit="60/minute")  # the real defaults: 60 per IP, 300 per key
+    codes = {c.get("/api/status", headers=ADMIN).status_code for _ in range(100)}
+    assert codes == {200}
+
+
+def test_key_limit_is_300_per_minute(make_client):
+    c = make_client(rate_limit="60/minute")
+    codes = [c.get("/api/status", headers=ADMIN).status_code for _ in range(302)]
+    assert codes[:300] == [200] * 300
+    assert codes[300:] == [429, 429]
+
+
+def test_requests_without_a_valid_key_are_still_limited_to_60_per_minute(make_client):
+    c = make_client(rate_limit="60/minute")
+    codes = [c.get("/api/status").status_code for _ in range(62)]
+    assert codes[:60] == [401] * 60
+    assert codes[60:] == [429, 429]
+    wrong = c.get("/api/status", headers={"X-API-Key": "w" * 40})
+    assert wrong.status_code == 429  # a wrong key does not buy the bigger budget
+
+
+def test_unauthenticated_flood_does_not_use_up_the_key_budget(make_client):
+    c = make_client(rate_limit="5/minute")
+    for _ in range(8):
+        c.get("/health")
+    assert c.get("/health").status_code == 429
+    assert c.get("/api/status", headers=ADMIN).status_code == 200

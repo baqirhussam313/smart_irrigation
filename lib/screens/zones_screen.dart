@@ -10,6 +10,7 @@ import '../widgets/app_snackbar.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/zone_card.dart';
+import '../widgets/zone_controls.dart';
 import 'add_plant_screen.dart';
 import 'add_zone_screen.dart';
 
@@ -21,8 +22,11 @@ class ZonesScreen extends StatelessWidget {
     final confirmed = await showConfirmDialog(
       context,
       title: 'حذف المجموعة',
-      message: 'سيتم إيقاف مضخات "${zone.name}" أولاً ثم حذف المجموعة وسجلّها (الإحصائيات والتنبيهات). '
-          'الحساسات والمضخات تبقى محفوظة بدون مجموعة. هل تريد المتابعة؟',
+      message: 'سيتم حذف مجموعة "${zone.name}" نهائياً مع كل سجلّها وإحصائياتها: '
+          'استهلاك المياه والسماد، قراءات التربة المجمّعة، وقرارات الذكاء الاصطناعي والتنبيهات. '
+          'لا يمكن التراجع عن ذلك.\n\n'
+          'سيتم إيقاف مضخات المجموعة أولاً، وتبقى الحساسات والمضخات محفوظة بدون مجموعة. '
+          'هل تريد المتابعة؟',
       confirmLabel: 'حذف',
       icon: Icons.delete_forever_rounded,
       destructive: true,
@@ -38,13 +42,17 @@ class ZonesScreen extends StatelessWidget {
     final added = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => AddPlantScreen(zone: zone)),
     );
-    if (added == true && context.mounted) context.read<PlantsProvider>().load();
+    if (added == true && context.mounted) {
+      context.read<PlantsProvider>().load();
+      context.read<DashboardProvider>().refresh();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ZonesProvider>();
     final plants = context.watch<PlantsProvider>().plants;
+    final dashboard = context.watch<DashboardProvider>();
     final textTheme = Theme.of(context).textTheme;
     String? plantName(String? id) {
       for (final p in plants) {
@@ -70,7 +78,10 @@ class ZonesScreen extends StatelessWidget {
                   final created = await Navigator.of(context).push<bool>(
                     MaterialPageRoute(builder: (_) => const AddZoneScreen()),
                   );
-                  if (created == true && context.mounted) provider.load();
+                  if (created == true && context.mounted) {
+                    provider.load();
+                    context.read<DashboardProvider>().refresh();
+                  }
                 },
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('مجموعة جديدة'),
@@ -110,6 +121,9 @@ class ZonesScreen extends StatelessWidget {
                 plantName: plantName(zone.plantId),
                 summary: provider.summaryOf(zone.id),
                 deleting: provider.isDeleting(zone.id),
+                controls: dashboard.zoneOverview(zone.id) == null
+                    ? null
+                    : ZoneControls(overview: dashboard.zoneOverview(zone.id)!),
                 onAddPlant: () => _addPlant(context, zone),
                 onDelete: () => _delete(context, zone),
               ),

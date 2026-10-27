@@ -216,7 +216,8 @@ too. Put the backend behind HTTPS (reverse proxy) for release.
 - The water pump is refused when the reservoir is below 15 % (dry-run protection).
 - All starts are refused while the device is offline. Running pumps stop when it goes offline.
 - Manual starts are refused while AI auto mode is on. Stopping is always allowed.
-- `POST /api/pump/stop-all` is always allowed and is never rate limited.
+- `POST /api/pump/stop-all` (all zones, or one with `zone_id`) is always allowed and is never rate limited.
+- Rate limit: 300 requests per minute per valid API key, 60 per minute per IP for requests without a valid key.
 - A run is shortened automatically so it never exceeds the remaining daily cap.
 - Every refusal returns HTTP 409 with an Arabic reason, for example the cooldown time left.
 

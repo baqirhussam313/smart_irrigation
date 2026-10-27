@@ -14,6 +14,7 @@ class PumpSwitchTile extends StatelessWidget {
     required this.pending,
     required this.onChanged,
     this.disabledReason,
+    this.title,
   });
 
   final PumpType pump;
@@ -22,6 +23,9 @@ class PumpSwitchTile extends StatelessWidget {
   final bool pending;
   final ValueChanged<bool> onChanged;
   final String? disabledReason;
+
+  /// The pump's own name when the zone has several pumps of one kind.
+  final String? title;
 
   static String _duration(int seconds) {
     final m = seconds ~/ 60;
@@ -60,7 +64,7 @@ class PumpSwitchTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(pump.labelAr, style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                    Text(title ?? pump.labelAr, style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                     if (s != null)
                       Text(
                         _subtitle(s),

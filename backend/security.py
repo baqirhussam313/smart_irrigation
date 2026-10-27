@@ -125,6 +125,27 @@ class IpRateLimiter:
         return self.strategy.hit(self.item, get_remote_address(request))
 
 
+class ApiKeyRateLimiter:
+    """Moving-window limit per API key (keyed by the key's hash, never the key itself).
+
+    Only requests that carry the configured key reach it; everything else stays on the strict per-IP limit.
+    """
+
+    def __init__(self, rate: str, expected_key: str, exempt_paths: frozenset[str] = frozenset()) -> None:
+        self.item = parse_limit(rate)
+        self.strategy = MovingWindowRateLimiter(MemoryStorage())
+        self.expected_key = expected_key
+        self.exempt_paths = exempt_paths
+
+    def has_valid_key(self, request: Request) -> bool:
+        return _matches(request.headers.get(API_KEY_HEADER), self.expected_key)
+
+    def allow(self, request: Request) -> bool:
+        if request.url.path in self.exempt_paths:
+            return True
+        return self.strategy.hit(self.item, hash_token(self.expected_key))
+
+
 def apply_security_headers(path: str, headers: Any) -> None:
     for name, value in SECURITY_HEADERS.items():
         headers.setdefault(name, value)

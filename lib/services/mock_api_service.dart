@@ -7,6 +7,7 @@ import '../core/result.dart';
 import '../models/alert.dart';
 import '../models/device_status.dart';
 import '../models/irrigation_status.dart';
+import '../models/overview.dart';
 import '../models/plant.dart';
 import '../models/scan_result.dart';
 import '../models/sensor_reading.dart';
@@ -421,8 +422,11 @@ class MockApiService implements IrrigationApi {
 
   // ---------------------------------------------------------------- views
 
+  /// True while [getOverview] gathers its parts, so the whole call waits for one latency, not four.
+  bool _batching = false;
+
   Future<Result<T>> _respond<T>(T Function() build) async {
-    if (latency > Duration.zero) await Future<void>.delayed(latency);
+    if (!_batching && latency > Duration.zero) await Future<void>.delayed(latency);
     _advance();
     return Result.success(build());
   }
@@ -521,8 +525,55 @@ class MockApiService implements IrrigationApi {
         ),
       );
 
+  /// Status of one mock zone. Only the first zone is wired to the simulated device; the others have no pumps.
+  IrrigationStatus _zoneStatus(Zone zone) => zone.id == 1
+      ? _status().copyWith(zoneId: zone.id, zoneName: zone.name)
+      : _status().copyWith(zoneId: zone.id, zoneName: zone.name, autoMode: zone.autoMode, pumpList: const []);
+
+  CommandResult _zoneCommand(String message, int zoneId) =>
+      CommandResult(message: message, status: _zoneStatus(_zones[zoneId]!));
+
+  Future<Result<CommandResult>> _unknownZone() => _refuse(
+        const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.', code: 'zone_not_found', statusCode: 404),
+      );
+
   @override
-  Future<Result<CommandResult>> setAutoMode(bool auto) {
+  Future<Result<Overview>> getOverview() async {
+    if (latency > Duration.zero) await Future<void>.delayed(latency);
+    _batching = true;
+    try {
+      final reading = (await getLatestReading()).valueOrNull;
+      final weather = (await getWeather()).valueOrNull;
+      final alerts = (await getAlerts()).valueOrNull ?? const <Alert>[];
+      final summary = (await getSummary(StatsRange.weekly)).valueOrNull;
+      final zones = [
+        for (final zone in _zones.values)
+          ZoneOverview(
+            zone: zone,
+            status: _zoneStatus(zone),
+            reading: zone.id == 1 ? reading : null,
+            summary: summary!.zones.firstWhere((s) => s.zoneId == zone.id),
+          ),
+      ];
+      return Result.success(Overview(
+        status: zones.isEmpty ? null : zones.first.status,
+        reading: zones.isEmpty ? null : reading,
+        weather: zones.isEmpty ? null : weather,
+        alerts: alerts,
+        zones: zones,
+      ));
+    } finally {
+      _batching = false;
+    }
+  }
+
+  @override
+  Future<Result<CommandResult>> setAutoMode(bool auto, {int? zoneId}) {
+    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
+    if (zoneId != null && zoneId != 1) {
+      _zones[zoneId] = _zones[zoneId]!.copyWith(autoMode: auto);
+      return _respond(() => _zoneCommand(auto ? 'تم تفعيل الري التلقائي.' : 'تم إيقاف الري التلقائي.', zoneId));
+    }
     _advance();
     final now = _clock();
     if (_auto != auto) {
@@ -531,6 +582,7 @@ class MockApiService implements IrrigationApi {
       }
     }
     _auto = auto;
+    if (_zones.containsKey(1)) _zones[1] = _zones[1]!.copyWith(autoMode: auto);
     if (auto) {
       _setAi('auto_on', 'تم تفعيل الري التلقائي بالذكاء الاصطناعي.', now);
       _runAi(now);
@@ -541,7 +593,12 @@ class MockApiService implements IrrigationApi {
   }
 
   @override
-  Future<Result<CommandResult>> setPump(PumpType pump, bool on) {
+  Future<Result<CommandResult>> setPump(PumpType pump, bool on, {int? zoneId, int? pumpId}) {
+    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
+    if (zoneId != null && zoneId != 1) {
+      return _refuse(const AppException(AppErrorType.notFound, 'لا توجد مضخة في هذه المجموعة.',
+          code: 'pump_not_found', statusCode: 404));
+    }
     _advance();
     final now = _clock();
     final rt = _pumps[pump]!;
@@ -566,13 +623,20 @@ class MockApiService implements IrrigationApi {
   }
 
   @override
-  Future<Result<CommandResult>> stopAllPumps() {
+  Future<Result<CommandResult>> stopAllPumps({int? zoneId}) {
+    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
+    if (zoneId != null && zoneId != 1) {
+      return _respond(() => _zoneCommand('تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).', zoneId));
+    }
     _accountPumps(_clock());
     final now = _clock();
     for (final rt in _pumps.values) {
       if (rt.running) _stopRuntime(rt, now, 'emergency_stop');
     }
-    return _respond(() => _command('تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).'));
+    final message = zoneId == null
+        ? 'تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).'
+        : 'تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).';
+    return _respond(() => _command(message));
   }
 
   @override

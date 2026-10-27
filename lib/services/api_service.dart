@@ -6,6 +6,7 @@ import '../core/json.dart';
 import '../core/result.dart';
 import '../models/alert.dart';
 import '../models/irrigation_status.dart';
+import '../models/overview.dart';
 import '../models/plant.dart';
 import '../models/scan_result.dart';
 import '../models/sensor_reading.dart';
@@ -20,9 +21,13 @@ abstract interface class IrrigationApi {
   Future<Result<bool>> checkHealth();
   Future<Result<IrrigationStatus>> getStatus();
   Future<Result<SensorReading>> getLatestReading();
-  Future<Result<CommandResult>> setAutoMode(bool auto);
-  Future<Result<CommandResult>> setPump(PumpType pump, bool on);
-  Future<Result<CommandResult>> stopAllPumps();
+  Future<Result<CommandResult>> setAutoMode(bool auto, {int? zoneId});
+  Future<Result<CommandResult>> setPump(PumpType pump, bool on, {int? zoneId, int? pumpId});
+  /// Emergency stop. With [zoneId] only that zone's pumps stop; without it every pump stops.
+  Future<Result<CommandResult>> stopAllPumps({int? zoneId});
+
+  /// The home page in one request: main status, reading, weather, alerts and every zone.
+  Future<Result<Overview>> getOverview();
   Future<Result<List<Plant>>> getPlants();
   Future<Result<CommandResult>> setActivePlant(String plantId);
   Future<Result<WeeklyStats>> getStats(StatsRange range);
@@ -107,18 +112,31 @@ class ApiService implements IrrigationApi {
       _parse(await _http.get('/api/sensors/latest'), SensorReading.fromJson);
 
   @override
-  Future<Result<CommandResult>> setAutoMode(bool auto) async =>
-      _parse(await _http.post('/api/mode', body: {'auto': auto}), CommandResult.fromJson);
+  Future<Result<Overview>> getOverview() async =>
+      _parse(await _http.get('/api/overview', query: {'range': StatsRange.weekly.apiName}), Overview.fromJson);
 
   @override
-  Future<Result<CommandResult>> setPump(PumpType pump, bool on) async => _parse(
-        await _http.post('/api/pump', body: {'pump': pump.apiName, 'on': on}),
+  Future<Result<CommandResult>> setAutoMode(bool auto, {int? zoneId}) async => _parse(
+        await _http.post('/api/mode', body: {'auto': auto, 'zone_id': ?zoneId}),
         CommandResult.fromJson,
       );
 
   @override
-  Future<Result<CommandResult>> stopAllPumps() async =>
-      _parse(await _http.post('/api/pump/stop-all'), CommandResult.fromJson);
+  Future<Result<CommandResult>> setPump(PumpType pump, bool on, {int? zoneId, int? pumpId}) async => _parse(
+        await _http.post('/api/pump', body: {
+          'pump': pump.apiName,
+          'on': on,
+          'zone_id': ?zoneId,
+          'pump_id': ?pumpId,
+        }),
+        CommandResult.fromJson,
+      );
+
+  @override
+  Future<Result<CommandResult>> stopAllPumps({int? zoneId}) async => _parse(
+        await _http.post('/api/pump/stop-all', body: zoneId == null ? null : {'zone_id': zoneId}),
+        CommandResult.fromJson,
+      );
 
   /// The backend starts with no plants and offers three templates. The app lists
   /// the user's plants first, then the templates that have not been used yet, so

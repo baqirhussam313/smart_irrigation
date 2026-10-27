@@ -691,13 +691,19 @@ class SystemController:
             )
             return outcome
 
-    def stop_all(self, actor: str, ip: str) -> CommandOutcome:
-        """Emergency stop: every pump in every zone. Always allowed."""
+    def stop_all(self, actor: str, ip: str, zone_id: int | None = None) -> CommandOutcome:
+        """Emergency stop: every pump, or only the pumps of one zone. Always allowed."""
         with self.lock, self.db.transaction():
+            if zone_id is not None:
+                self.require_zone(zone_id)
             now = self.clock()
-            stopped = [p["id"] for p in self.store.list_pumps() if self._stop_pump(p["id"], now, "emergency_stop")]
-            self._run_baselines.clear()
-            self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped})
+            pumps = self.store.list_pumps(zone_id=zone_id)
+            stopped = [p["id"] for p in pumps if self._stop_pump(p["id"], now, "emergency_stop")]
+            if zone_id is None:
+                self._run_baselines.clear()
+            self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped, "zone_id": zone_id})
+            if zone_id is not None:
+                return CommandOutcome(True, "ok", "تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).")
             return CommandOutcome(True, "ok", "تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).")
 
     def set_weather_sync(self, enabled: bool, actor: str, ip: str) -> CommandOutcome:
@@ -1236,6 +1242,35 @@ class SystemController:
                 "total_water_saved_liters": round(sum(i["water_saved_liters"] for i in items), 1),
                 "volumes_estimated": estimated,
                 "estimated_note_ar": ESTIMATED_NOTE_AR if estimated else None,
+                "generated_at": now,
+            }
+
+    def overview(self, range_: str) -> dict:
+        """Everything the home page needs in one call: per-zone status, reading and summary, plus weather and alerts."""
+        with self.lock:
+            now = self.clock()
+            summary = self.summary(range_)
+            by_zone = {item["zone_id"]: item for item in summary["zones"]}
+            zones = [
+                {
+                    "zone": self.zone_view(zone),
+                    "status": self.status(zone["id"], range_),
+                    "reading": self.zone_reading(zone["id"], now),
+                    "summary": by_zone[zone["id"]],
+                }
+                for zone in self.store.list_zones()
+            ]
+            main = zones[0] if zones else None
+            return {
+                "range": range_,
+                "status": main["status"] if main else None,
+                "sensors": main["reading"] if main else None,
+                "weather": self.weather_view(main["zone"]["zone_id"]) if main else None,
+                "alerts": self.list_alerts(),
+                "zones": zones,
+                "total_water_saved_liters": summary["total_water_saved_liters"],
+                "volumes_estimated": summary["volumes_estimated"],
+                "estimated_note_ar": summary["estimated_note_ar"],
                 "generated_at": now,
             }
 

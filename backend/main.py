@@ -35,6 +35,7 @@ from models import (
     HealthResponse,
     IngestResult,
     ModeRequest,
+    OverviewResponse,
     Plant,
     PlantCreate,
     PlantTemplate,
@@ -51,6 +52,7 @@ from models import (
     SensorReading,
     SensorReadingIn,
     StatsRange,
+    StopRequest,
     StatsResponse,
     StatusResponse,
     SummaryResponse,
@@ -67,6 +69,7 @@ from security import (
     DEVICE_TOKEN_HEADER,
     ApiError,
     AuditLogger,
+    ApiKeyRateLimiter,
     IpRateLimiter,
     apply_security_headers,
     client_ip,
@@ -105,7 +108,9 @@ def create_app(
     controller = SystemController(settings, clock, weather, audit, db)
     leaf_classifier: LeafDiseaseClassifier = classifier or MockLeafClassifier()
     # The emergency stop must never be refused, not even by the rate limiter.
-    limiter = IpRateLimiter(settings.rate_limit, exempt_paths=frozenset({"/api/pump/stop-all"}))
+    exempt = frozenset({"/api/pump/stop-all"})
+    limiter = IpRateLimiter(settings.rate_limit, exempt_paths=exempt)
+    key_limiter = ApiKeyRateLimiter(settings.rate_limit_key, settings.api_key, exempt_paths=exempt)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -146,6 +151,7 @@ def create_app(
     app.state.db = db
     app.state.weather = weather
     app.state.limiter = limiter
+    app.state.key_limiter = key_limiter
     app.state.audit = audit
 
     # ------------------------------------------------------------ middleware
@@ -161,7 +167,9 @@ def create_app(
                 response = _error(413, "payload_too_large", "حجم الطلب أكبر من المسموح (5 ميغابايت).")
                 apply_security_headers(request.url.path, response.headers)
                 return response
-        if not limiter.allow(request):
+        # A valid key gets its own bigger budget; no key or a wrong key stays on the strict per-IP budget.
+        allowed = key_limiter.allow(request) if key_limiter.has_valid_key(request) else limiter.allow(request)
+        if not allowed:
             response = _error(429, "rate_limited", "عدد الطلبات كبير جداً، حاول بعد دقيقة.")
             response.headers["Retry-After"] = "60"
             apply_security_headers(request.url.path, response.headers)
@@ -260,8 +268,9 @@ def create_app(
         return result(controller.set_auto_mode(zone["id"], body.auto, "admin", client_ip(request)), zone["id"])
 
     @api.post("/pump/stop-all", response_model=CommandResult)
-    def stop_all(request: Request) -> CommandResult:
-        return result(controller.stop_all("admin", client_ip(request)))
+    def stop_all(request: Request, body: StopRequest | None = None) -> CommandResult:
+        zone_id = body.zone_id if body else None
+        return result(controller.stop_all("admin", client_ip(request), zone_id), zone_id)
 
     @api.post("/pump", response_model=CommandResult)
     def pump(body: PumpRequest, request: Request) -> CommandResult:
@@ -304,6 +313,12 @@ def create_app(
     @api.get("/summary", response_model=SummaryResponse)
     def summary(range: StatsRange = Query("daily")) -> dict:  # noqa: A002
         return controller.summary(range)
+
+    @api.get("/overview", response_model=OverviewResponse)
+    async def overview(range: StatsRange = Query("weekly")) -> dict:  # noqa: A002
+        if controller.weather_sync:
+            await weather.refresh()
+        return await run_in_threadpool(controller.overview, range)
 
     @api.get("/weather", response_model=WeatherInfo)
     async def get_weather(zone_id: int | None = ZoneQuery) -> dict:

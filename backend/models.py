@@ -347,6 +347,10 @@ class SummaryResponse(BaseModel):
     generated_at: datetime
 
 
+class StopRequest(StrictModel):
+    zone_id: int | None = Field(default=None, ge=1, description="Stop only this zone's pumps; omit to stop all")
+
+
 class WeatherInfo(BaseModel):
     available: bool
     temperature: float | None
@@ -492,3 +496,25 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
     mode: Literal["mock", "real"]
     time: datetime
+
+
+class ZoneOverview(BaseModel):
+    zone: ZoneInfo
+    status: StatusResponse
+    reading: SensorReading | None = None
+    summary: ZoneSummaryItem
+
+
+class OverviewResponse(BaseModel):
+    """One call for the home page. `status` and `sensors` are the main zone's (the first zone)."""
+
+    range: StatsRange
+    status: StatusResponse | None = None
+    sensors: SensorReading | None = None
+    weather: WeatherInfo | None = None
+    alerts: list[Alert]
+    zones: list[ZoneOverview]
+    total_water_saved_liters: float
+    volumes_estimated: bool
+    estimated_note_ar: str | None = None
+    generated_at: datetime

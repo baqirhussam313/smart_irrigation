@@ -36,6 +36,17 @@ class Zone {
   final IrrigationType irrigationType;
   final bool autoMode;
 
+  Zone copyWith({bool? autoMode}) => Zone(
+        id: id,
+        name: name,
+        plantId: plantId,
+        sensorCount: sensorCount,
+        pumpCount: pumpCount,
+        areaM2: areaM2,
+        irrigationType: irrigationType,
+        autoMode: autoMode ?? this.autoMode,
+      );
+
   factory Zone.fromJson(Map<String, dynamic> json) => Zone(
         id: asInt(json['zone_id']),
         name: asString(json['name']),

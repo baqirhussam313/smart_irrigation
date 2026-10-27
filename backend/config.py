@@ -78,7 +78,8 @@ class Settings:
     device_token: str
     device_mode: DeviceMode = "mock"
     cors_origins: tuple[str, ...] = ("http://localhost:8080",)
-    rate_limit: str = "60/minute"
+    rate_limit: str = "60/minute"  # per IP, for requests without a valid API key
+    rate_limit_key: str = "300/minute"  # per API key, for requests with a valid key
     log_file: Path = field(default_factory=lambda: BASE_DIR / "logs" / "control.log")
     db_file: Path = field(default_factory=lambda: BASE_DIR / "data" / "irrigation.db")
     latitude: float = 33.3152
@@ -134,6 +135,7 @@ class Settings:
             device_mode=os.getenv("DEVICE_MODE", "mock").strip().lower(),  # type: ignore[arg-type]
             cors_origins=origins,
             rate_limit=os.getenv("RATE_LIMIT", "60/minute").strip(),
+            rate_limit_key=os.getenv("RATE_LIMIT_KEY", "300/minute").strip(),
             log_file=_resolve_path(os.getenv("LOG_FILE"), BASE_DIR / "logs" / "control.log"),
             db_file=_resolve_path(os.getenv("DB_FILE"), BASE_DIR / "data" / "irrigation.db"),
             latitude=_env_float("LATITUDE", 33.3152),

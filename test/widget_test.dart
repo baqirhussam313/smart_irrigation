@@ -99,6 +99,8 @@ void main() {
     await tester.tap(find.byTooltip('حذف المجموعة'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('حذف المجموعة'), findsOneWidget); // dialog title
+    expect(find.textContaining('سجلّها وإحصائياتها'), findsOneWidget); // says history and stats are deleted
+    expect(find.textContaining('لا يمكن التراجع'), findsOneWidget);
     await tester.tap(find.text('إلغاء'));
     await _settle(tester);
     expect(find.byTooltip('حذف المجموعة'), findsOneWidget); // cancelled: still there
@@ -122,6 +124,23 @@ void main() {
     await _settle(tester);
     expect(find.text('الحديقة الرئيسية'), findsWidgets);
     expect(find.text('1 نشطة'), findsNWidgets(2)); // sheet total + the group header under the zone name
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('every zone card on the home page has its own AI toggle, pump switches and emergency stop', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+
+    expect(find.text('تحكم كل مجموعة'), findsOneWidget);
+    expect(find.text('مضخة المياه'), findsOneWidget);
+    expect(find.text('مضخة السماد'), findsOneWidget);
+    expect(find.text('إيقاف طوارئ لهذه المجموعة'), findsOneWidget);
+    expect(find.text('إيقاف طوارئ لجميع المضخات في كل المجموعات'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('إيقاف طوارئ لهذه المجموعة'));
+    await tester.tap(find.text('إيقاف طوارئ لهذه المجموعة'));
+    await _settle(tester);
+    expect(find.textContaining('تم إيقاف مضخات المجموعة'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 }
