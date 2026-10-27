@@ -38,6 +38,7 @@ class Alert {
     required this.active,
     required this.acknowledged,
     this.resolvedAt,
+    this.zoneId,
   });
 
   final String id;
@@ -49,6 +50,7 @@ class Alert {
   final bool active;
   final bool acknowledged;
   final DateTime? resolvedAt;
+  final int? zoneId;
 
   factory Alert.fromJson(Map<String, dynamic> json) => Alert(
         id: asString(json['id']),
@@ -60,5 +62,6 @@ class Alert {
         active: asBool(json['active']),
         acknowledged: asBool(json['acknowledged']),
         resolvedAt: asDateOrNull(json['resolved_at']),
+        zoneId: asIntOrNull(json['zone_id']),
       );
 }

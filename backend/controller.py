@@ -921,6 +921,14 @@ class SystemController:
             self.audit.log(actor, "sensor_create", "ok", ip=ip, params={"sensor_id": sensor_id, "device_id": data.device_id})
             return self._sensor_view(self.store.get_sensor(sensor_id))  # type: ignore[arg-type]
 
+    def delete_sensor(self, sensor_id: int, actor: str, ip: str) -> None:
+        with self.lock, self.db.transaction():
+            if self.store.get_sensor(sensor_id) is None:
+                raise ApiError(404, "sensor_not_found", "الحساس غير موجود.")
+            self.store.delete_sensor(sensor_id)
+            self.sims.pop(sensor_id, None)
+            self.audit.log(actor, "sensor_delete", "ok", ip=ip, params={"sensor_id": sensor_id})
+
     def list_sensors(self) -> list[dict]:
         with self.lock:
             return [self._sensor_view(s) for s in self.store.list_sensors()]
@@ -971,6 +979,19 @@ class SystemController:
             self.safety.set_spec(pump_id, self._spec_for(fresh))
             self.audit.log(actor, "pump_update", "ok", ip=ip, params={"pump_id": pump_id, **changes})
             return self._pump_view(fresh)
+
+    def _delete_pump_locked(self, pump_id: int, now: datetime) -> None:
+        self._stop_pump(pump_id, now, "pump_deleted")  # always stop before the row disappears
+        self.store.delete_pump(pump_id)
+        self.safety.remove_pump(pump_id)
+        self._run_baselines.pop(pump_id, None)
+
+    def delete_pump(self, pump_id: int, actor: str, ip: str) -> None:
+        with self.lock, self.db.transaction():
+            if self.store.get_pump(pump_id) is None:
+                raise ApiError(404, "pump_not_found", "المضخة غير موجودة.")
+            self._delete_pump_locked(pump_id, self.clock())
+            self.audit.log(actor, "pump_delete", "ok", ip=ip, params={"pump_id": pump_id})
 
     def list_pumps(self) -> list[dict]:
         with self.lock:
@@ -1096,6 +1117,20 @@ class SystemController:
             self.audit.log(actor, "zone_update", "ok", ip=ip, params={"zone_id": zone_id, "fields": sorted(fields)})
             return self.zone_view(self.store.get_zone(zone_id))  # type: ignore[arg-type]
 
+    def delete_zone(self, zone_id: int, actor: str, ip: str) -> dict:
+        """Stop the zone's pumps first, then remove the zone. Its sensors and pumps stay, unassigned."""
+        with self.lock, self.db.transaction():
+            self.require_zone(zone_id)
+            now = self.clock()
+            stopped = 0
+            for pump in self.store.list_pumps(zone_id=zone_id):
+                if self._stop_pump(pump["id"], now, "zone_deleted"):
+                    stopped += 1
+            self.store.delete_zone(zone_id)
+            self._ai_state.pop(zone_id, None)
+            self.audit.log(actor, "zone_delete", "ok", ip=ip, params={"zone_id": zone_id, "pumps_stopped": stopped})
+            return {"ok": True, "message_ar": "تم حذف المجموعة وإيقاف مضخاتها.", "pumps_stopped": stopped}
+
     # ------------------------------------------------------------ views
 
     def _pump_status(self, pump: dict, now: datetime) -> dict:
@@ -1167,6 +1202,7 @@ class SystemController:
             summary = summarize(
                 days, zone["baseline_daily_liters"], range_, today, day_fraction(now, self.safety.tz),
                 self._plant_profile(zone["plant_id"]),
+                since=self.safety.local_day(parse_dt(zone["created_at"])),
             )
             summary.update(
                 zone_id=zone_id,

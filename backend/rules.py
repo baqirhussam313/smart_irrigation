@@ -163,6 +163,11 @@ class PumpSafetyController:
     def set_spec(self, key, spec: PumpSpec) -> None:
         self.specs[key] = spec
 
+    def remove_pump(self, key) -> None:
+        """Forget a pump. Callers stop it first so no running pump is dropped silently."""
+        self.specs.pop(key, None)
+        self.pumps.pop(key, None)
+
     def local_day(self, now: datetime) -> date:
         return now.astimezone(self.tz).date()
 

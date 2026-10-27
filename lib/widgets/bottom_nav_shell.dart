@@ -5,10 +5,12 @@ import '../core/app_exception.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/stats_provider.dart';
+import '../providers/zones_provider.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/plants_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/statistics_screen.dart';
+import '../screens/zones_screen.dart';
 import 'app_snackbar.dart';
 
 /// Root shell with the bottom navigation bar. Pauses polling in the background
@@ -26,6 +28,7 @@ class _BottomNavShellState extends State<BottomNavShell> with WidgetsBindingObse
 
   static const _destinations = [
     NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard_rounded), label: 'الرئيسية'),
+    NavigationDestination(icon: Icon(Icons.grid_view_outlined), selectedIcon: Icon(Icons.grid_view_rounded), label: 'المجموعات'),
     NavigationDestination(icon: Icon(Icons.eco_outlined), selectedIcon: Icon(Icons.eco_rounded), label: 'النباتات'),
     NavigationDestination(icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart_rounded), label: 'الإحصائيات'),
     NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: 'الإعدادات'),
@@ -43,6 +46,7 @@ class _BottomNavShellState extends State<BottomNavShell> with WidgetsBindingObse
       if (!mounted) return;
       _dashboard.startPolling();
       context.read<PlantsProvider>().load();
+      context.read<ZonesProvider>().load();
       context.read<StatsProvider>().load();
     });
   }
@@ -76,7 +80,7 @@ class _BottomNavShellState extends State<BottomNavShell> with WidgetsBindingObse
         bottom: false,
         child: IndexedStack(
           index: _index,
-          children: const [DashboardScreen(), PlantsScreen(), StatisticsScreen(), SettingsScreen()],
+          children: const [DashboardScreen(), ZonesScreen(), PlantsScreen(), StatisticsScreen(), SettingsScreen()],
         ),
       ),
       bottomNavigationBar: NavigationBar(
@@ -84,8 +88,9 @@ class _BottomNavShellState extends State<BottomNavShell> with WidgetsBindingObse
         destinations: _destinations,
         onDestinationSelected: (i) {
           setState(() => _index = i);
-          if (i == 2) context.read<StatsProvider>().load();
-          if (i == 1 && context.read<PlantsProvider>().plants.isEmpty) context.read<PlantsProvider>().load();
+          if (i == 3) context.read<StatsProvider>().load();
+          if (i == 1) context.read<ZonesProvider>().load();
+          if (i == 2 && context.read<PlantsProvider>().plants.isEmpty) context.read<PlantsProvider>().load();
         },
       ),
     );

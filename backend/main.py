@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, FastAPI, File, Form, Path, Query, Reques
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -174,7 +174,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=[API_KEY_HEADER, "Content-Type"],
         max_age=600,
     )
@@ -406,6 +406,16 @@ def create_app(
     def create_pump(body: PumpCreate, request: Request) -> dict:
         return controller.create_pump(body, "admin", client_ip(request))
 
+    @api.delete("/sensors/{sensor_id}", status_code=204)
+    def delete_sensor(request: Request, sensor_id: int = Path(ge=1)) -> Response:
+        controller.delete_sensor(sensor_id, "admin", client_ip(request))
+        return Response(status_code=204)
+
+    @api.delete("/pumps/{pump_id}", status_code=204)
+    def delete_pump(request: Request, pump_id: int = Path(ge=1)) -> Response:
+        controller.delete_pump(pump_id, "admin", client_ip(request))
+        return Response(status_code=204)
+
     @api.get("/pumps", response_model=list[PumpInfo])
     def list_pumps() -> list[dict]:
         return controller.list_pumps()
@@ -431,6 +441,10 @@ def create_app(
     @api.patch("/zones/{zone_id}", response_model=ZoneInfo)
     def update_zone(body: ZoneUpdate, request: Request, zone_id: int = Path(ge=1)) -> dict:
         return controller.update_zone(zone_id, body, "admin", client_ip(request))
+
+    @api.delete("/zones/{zone_id}")
+    def delete_zone(request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return controller.delete_zone(zone_id, "admin", client_ip(request))
 
     @api.get("/zones/{zone_id}/status", response_model=StatusResponse)
     def zone_status(zone_id: int = Path(ge=1), range: StatsRange = Query("weekly")) -> dict:  # noqa: A002

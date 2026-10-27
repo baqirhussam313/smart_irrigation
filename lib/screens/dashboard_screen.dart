@@ -7,6 +7,7 @@ import '../models/plant.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/settings_provider.dart';
+import '../providers/zones_provider.dart';
 import '../widgets/anomaly_banner.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/confirm_dialog.dart';
@@ -18,6 +19,7 @@ import '../widgets/npk_badge.dart';
 import '../widgets/pump_switch_tile.dart';
 import '../widgets/water_saved_card.dart';
 import '../widgets/weather_card.dart';
+import '../widgets/zone_summary_section.dart';
 
 /// الرئيسية — live monitoring and control.
 class DashboardScreen extends StatelessWidget {
@@ -54,6 +56,7 @@ class DashboardScreen extends StatelessWidget {
     final dashboard = context.watch<DashboardProvider>();
     final mock = context.select<SettingsProvider, bool>((s) => s.mockMode);
     final plants = context.watch<PlantsProvider>().plants;
+    final mainZoneName = context.select<ZonesProvider, String?>((z) => z.zones.isEmpty ? null : z.zones.first.name);
     final status = dashboard.status;
     final reading = dashboard.reading;
     Plant? plant;
@@ -77,7 +80,9 @@ class DashboardScreen extends StatelessWidget {
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.card,
-      onRefresh: () => dashboard.refresh(),
+      onRefresh: () async {
+        await Future.wait([dashboard.refresh(), context.read<ZonesProvider>().load()]);
+      },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
@@ -89,7 +94,10 @@ class DashboardScreen extends StatelessWidget {
                   children: [
                     Text('نظام الري الذكي', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                     Text(
-                      plant == null ? 'المستدام' : 'النبات النشط: ${plant.nameAr}',
+                      [
+                        ?mainZoneName,
+                        plant == null ? 'المستدام' : 'النبات النشط: ${plant.nameAr}',
+                      ].join(' · '),
                       style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
                     ),
                   ],
@@ -158,6 +166,8 @@ class DashboardScreen extends StatelessWidget {
             liters: status?.waterSavedLiters,
             baselineDailyLiters: status?.baselineDailyLiters ?? 240,
           ),
+          const SizedBox(height: 20),
+          const ZoneSummarySection(),
           const SizedBox(height: 20),
           const SectionTitle('التحكم', icon: Icons.tune_rounded),
           GlowCard(

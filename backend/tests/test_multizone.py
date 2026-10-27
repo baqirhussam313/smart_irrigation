@@ -73,7 +73,7 @@ def test_dashboard_water_saved_matches_stats(client, clock):
 
 
 def test_water_saved_is_schedule_minus_actual(client, clock):
-    """Daily range: 6 untouched days at 240 L, plus today's share of the schedule (09:00 local = 37.5 %)."""
+    """The zone was created today: only today's share of the schedule (09:00 local = 37.5 %) counts, no earlier days."""
     api(client, "post", "/api/pump", {"pump": "water", "on": True})
     clock.advance(60)  # 12 L/min assumed flow -> 12 L
     send_reading(client)
@@ -82,7 +82,7 @@ def test_water_saved_is_schedule_minus_actual(client, clock):
     assert stats["total_water_liters"] == 12.0
     # clock.advance(60) moved the day fraction from 09:00 to 09:01
     today_schedule = 240 * (9 * 3600 + 60) / 86400
-    assert stats["water_saved_liters"] == pytest.approx(6 * 240 + today_schedule - 12.0, abs=0.1)
+    assert stats["water_saved_liters"] == pytest.approx(today_schedule - 12.0, abs=0.1)
 
 
 def test_water_saved_matches_in_mock_mode_and_per_zone(make_client):

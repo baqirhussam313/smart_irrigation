@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../app/theme.dart';
 import '../models/alert.dart';
 import '../providers/dashboard_provider.dart';
+import '../providers/zones_provider.dart';
 import 'anomaly_banner.dart';
 import 'app_snackbar.dart';
 
@@ -65,18 +66,55 @@ class _NotificationsSheet extends StatelessWidget {
                       ],
                     ),
                   )
-                : ListView.separated(
+                : ListView(
                     controller: controller,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                    itemCount: alerts.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) => _AlertTile(alert: alerts[index]),
+                    children: _grouped(context, alerts),
                   ),
           ),
         ],
       ),
     );
   }
+}
+
+/// Alerts are listed per zone, each group under its zone name.
+List<Widget> _grouped(BuildContext context, List<Alert> alerts) {
+  final zones = context.watch<ZonesProvider>();
+  final order = <int?>[];
+  final byZone = <int?, List<Alert>>{};
+  for (final alert in alerts) {
+    if (!byZone.containsKey(alert.zoneId)) order.add(alert.zoneId);
+    byZone.putIfAbsent(alert.zoneId, () => []).add(alert);
+  }
+  final textTheme = Theme.of(context).textTheme;
+  return [
+    for (final id in order) ...[
+      Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.grid_view_rounded, size: 18, color: AppColors.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                id == null ? 'تنبيهات عامة' : (zones.zoneById(id)?.name ?? 'مجموعة $id'),
+                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            Text(
+              '${byZone[id]!.where((a) => a.active).length} نشطة',
+              style: textTheme.labelMedium?.copyWith(color: AppColors.textSecondary),
+            ),
+          ],
+        ),
+      ),
+      for (final alert in byZone[id]!) ...[
+        _AlertTile(alert: alert),
+        const SizedBox(height: 10),
+      ],
+    ],
+  ];
 }
 
 class _AlertTile extends StatelessWidget {

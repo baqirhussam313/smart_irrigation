@@ -75,6 +75,22 @@ class ApiHttpClient {
     };
   }
 
+  Future<Result<dynamic>> patch(String path, {required Object body}) async {
+    final headers = await _headers(json: true);
+    return switch (headers) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) => _send(() => _client.patch(_uri(path), headers: value, body: jsonEncode(body))),
+    };
+  }
+
+  Future<Result<dynamic>> delete(String path) async {
+    final headers = await _headers();
+    return switch (headers) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) => _send(() => _client.delete(_uri(path), headers: value)),
+    };
+  }
+
   Future<Result<dynamic>> postMultipart(
     String path, {
     required String field,

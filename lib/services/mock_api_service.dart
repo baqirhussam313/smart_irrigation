@@ -12,6 +12,7 @@ import '../models/scan_result.dart';
 import '../models/sensor_reading.dart';
 import '../models/weather_info.dart';
 import '../models/weekly_stats.dart';
+import '../models/zone.dart';
 import 'api_service.dart';
 
 /// Pump limits — identical to backend/rules.py so mock mode behaves like the real system.
@@ -100,6 +101,19 @@ class MockApiService implements IrrigationApi {
   final Map<PumpType, _PumpRuntime> _pumps = {for (final p in PumpType.values) p: _PumpRuntime()};
   final Map<DateTime, _Day> _days = {};
   final List<Alert> _alerts = [];
+  final Map<int, Zone> _zones = {
+    1: const Zone(
+      id: 1,
+      name: 'الحديقة الرئيسية',
+      plantId: 'bermuda',
+      sensorCount: 1,
+      pumpCount: 2,
+      areaM2: 0,
+      irrigationType: IrrigationType.drip,
+      autoMode: false,
+    ),
+  };
+  int _zoneSeq = 1;
   int _alertSeq = 0;
 
   static const List<Plant> _plants = [
@@ -397,6 +411,7 @@ class MockApiService implements IrrigationApi {
       type: type,
       severity: severity,
       message: message,
+      zoneId: 1,
       createdAt: now,
       updatedAt: now,
       active: true,
@@ -803,6 +818,100 @@ class MockApiService implements IrrigationApi {
     }
     _rebootUntil = now.add(const Duration(seconds: 8));
     return _respond(() => _command('تم إرسال أمر إعادة التشغيل. سيعود الجهاز خلال ثوانٍ.'));
+  }
+
+  // ---- zones (in-memory; the first zone mirrors the simulated device)
+
+  @override
+  Future<Result<List<Zone>>> getZones() => _respond(() => _zones.values.toList());
+
+  @override
+  Future<Result<ZonesSummary>> getSummary(StatsRange range) => _respond(() {
+        final main = _stats(range);
+        final items = [
+          for (final z in _zones.values)
+            ZoneSummary(
+              zoneId: z.id,
+              name: z.name,
+              plantId: z.id == 1 ? _activePlantId : z.plantId,
+              waterLiters: z.id == 1 ? main.totalWaterLiters : 0,
+              fertilizerLiters: z.id == 1 ? main.fertilizer.liters : 0,
+              waterSavedLiters: z.id == 1 ? main.waterSavedLiters : 0,
+              volumesEstimated: true,
+            ),
+        ];
+        return ZonesSummary(
+          zones: items,
+          totalWaterSavedLiters: items.fold(0.0, (sum, z) => sum + z.waterSavedLiters),
+          estimatedNote: null,
+        );
+      });
+
+  @override
+  Future<Result<List<HardwareItem>>> getHardware() => _respond(() => const []);
+
+  @override
+  Future<Result<Zone>> createZone({
+    required String name,
+    required double areaM2,
+    required IrrigationType irrigationType,
+    List<int> sensorIds = const [],
+    List<int> pumpIds = const [],
+  }) {
+    if (_zones.values.any((z) => z.name == name)) {
+      return _refuse(const AppException(AppErrorType.refused, 'اسم المنطقة مستخدم بالفعل.',
+          code: 'zone_name_taken', statusCode: 409));
+    }
+    final zone = Zone(
+      id: ++_zoneSeq,
+      name: name,
+      plantId: null,
+      sensorCount: sensorIds.length,
+      pumpCount: pumpIds.length,
+      areaM2: areaM2,
+      irrigationType: irrigationType,
+      autoMode: false,
+    );
+    _zones[zone.id] = zone;
+    return _respond(() => zone);
+  }
+
+  @override
+  Future<Result<String>> deleteZone(int zoneId) {
+    if (!_zones.containsKey(zoneId)) {
+      return _refuse(const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.',
+          code: 'zone_not_found', statusCode: 404));
+    }
+    if (zoneId == 1) {
+      final now = _clock();
+      _accountPumps(now);
+      for (final rt in _pumps.values) {
+        if (rt.running) _stopRuntime(rt, now, 'zone_deleted');
+      }
+    }
+    _zones.remove(zoneId);
+    return _respond(() => 'تم حذف المجموعة وإيقاف مضخاتها.');
+  }
+
+  @override
+  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2}) {
+    final zone = _zones[zoneId];
+    if (zone == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.',
+          code: 'zone_not_found', statusCode: 404));
+    }
+    final updated = Zone(
+      id: zone.id,
+      name: zone.name,
+      plantId: 'p_${zoneId}_${plant.nameAr.hashCode.abs()}',
+      sensorCount: zone.sensorCount,
+      pumpCount: zone.pumpCount,
+      areaM2: areaM2,
+      irrigationType: zone.irrigationType,
+      autoMode: zone.autoMode,
+    );
+    _zones[zoneId] = updated;
+    return _respond(() => updated);
   }
 
   @override

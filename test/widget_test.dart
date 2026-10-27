@@ -33,11 +33,12 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('app starts in RTL Arabic with the four tabs', (tester) async {
+  testWidgets('app starts in RTL Arabic with the five tabs', (tester) async {
     await _boot(tester);
     await _settle(tester);
 
     expect(find.text('الرئيسية'), findsOneWidget);
+    expect(find.text('المجموعات'), findsOneWidget);
     expect(find.text('النباتات'), findsOneWidget);
     expect(find.text('الإحصائيات'), findsOneWidget);
     expect(find.text('الإعدادات'), findsOneWidget);
@@ -84,6 +85,43 @@ void main() {
     await _settle(tester);
 
     expect(find.text('يُسمح فقط ببروتوكول http أو https.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('zones tab: delete asks for confirmation first and removes the zone only after confirming', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+
+    await tester.tap(find.text('المجموعات'));
+    await _settle(tester);
+    expect(find.text('الحديقة الرئيسية'), findsWidgets);
+
+    await tester.tap(find.byTooltip('حذف المجموعة'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('حذف المجموعة'), findsOneWidget); // dialog title
+    await tester.tap(find.text('إلغاء'));
+    await _settle(tester);
+    expect(find.byTooltip('حذف المجموعة'), findsOneWidget); // cancelled: still there
+
+    await tester.tap(find.byTooltip('حذف المجموعة'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.widgetWithText(FilledButton, 'حذف'));
+    await _settle(tester);
+    expect(find.byTooltip('حذف المجموعة'), findsNothing);
+    expect(find.textContaining('لا توجد مجموعات'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('alerts are listed under their own zone and the home summary counts them per zone', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+
+    expect(find.text('1 تنبيه'), findsOneWidget); // the zone summary card of the main zone
+
+    await tester.tap(find.byTooltip('التنبيهات'));
+    await _settle(tester);
+    expect(find.text('الحديقة الرئيسية'), findsWidgets);
+    expect(find.text('1 نشطة'), findsNWidgets(2)); // sheet total + the group header under the zone name
     await tester.pumpWidget(const SizedBox());
   });
 }

@@ -97,7 +97,9 @@ def summarize(
     today: date,
     fraction: float,
     plant: PlantProfile | None,
+    since: date | None = None,
 ) -> dict:
+    """`since` is the first day the zone existed: a day before it with no recorded data has no schedule to save against."""
     points = []
     total_water = total_fert = total_baseline = saved = 0.0
     any_estimated = False
@@ -109,6 +111,8 @@ def summarize(
         while d <= end:
             stats = days.get(d)
             day_baseline = _baseline_for(d, today, fraction, baseline_daily_liters)
+            if since is not None and d < since and d not in days:
+                day_baseline = 0.0
             baseline += day_baseline
             if stats:
                 water += stats.water_liters

@@ -11,6 +11,7 @@ import 'package:smart_irrigation/core/result.dart';
 import 'package:smart_irrigation/core/validators.dart';
 import 'package:smart_irrigation/models/irrigation_status.dart';
 import 'package:smart_irrigation/models/weekly_stats.dart';
+import 'package:smart_irrigation/models/zone.dart';
 import 'package:smart_irrigation/providers/plants_provider.dart';
 import 'package:smart_irrigation/services/api_service.dart';
 import 'package:smart_irrigation/services/mock_api_service.dart';
@@ -78,6 +79,49 @@ void main() {
     ApiService build(MockClient client, {String? key = _testKey}) => ApiService(
           ApiHttpClient(baseUrl: () => 'http://10.0.2.2:8000', apiKey: () async => key, client: client),
         );
+
+    test('zones: create, add plant with area, delete use the right routes and bodies', () async {
+      final calls = <String>[];
+      final bodies = <String, Object?>{};
+      final api = build(MockClient((request) async {
+        final key = '${request.method} ${request.url.path}';
+        calls.add(key);
+        if (request.body.isNotEmpty) bodies[key] = jsonDecode(request.body);
+        Map<String, dynamic> zone(Object? plant, num area) => {
+              'zone_id': 7,
+              'name': 'ب',
+              'plant_id': plant,
+              'sensor_ids': [1],
+              'pump_ids': [2, 3],
+              'area_m2': area,
+              'irrigation_type': 'drip',
+              'auto_mode': false,
+            };
+        final body = switch (key) {
+          'POST /api/zones' => zone(null, 0),
+          'POST /api/plants' => {'id': 'p_abc'},
+          'PATCH /api/zones/7' => zone('p_abc', 120),
+          'DELETE /api/zones/7' => {'ok': true, 'message_ar': 'تم حذف المجموعة وإيقاف مضخاتها.'},
+          _ => <String, dynamic>{},
+        };
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), key.startsWith('POST') ? 201 : 200,
+            headers: {'content-type': 'application/json'});
+      }));
+
+      final created = await api.createZone(
+          name: 'ب', areaM2: 0, irrigationType: IrrigationType.drip, sensorIds: [1], pumpIds: [2, 3]);
+      expect(created.valueOrNull?.pumpCount, 2);
+      final plant = const NewPlant(
+          nameAr: 'نخيل', kc: 0.9, moistureMin: 30, moistureTarget: 60, nitrogen: 40, phosphorus: 25, potassium: 35);
+      final updated = await api.addPlantToZone(7, plant, areaM2: 120);
+      expect(updated.valueOrNull?.areaM2, 120);
+      expect(updated.valueOrNull?.plantId, 'p_abc');
+      expect((bodies['POST /api/plants'] as Map)['kc'], 0.9);
+      expect(bodies['PATCH /api/zones/7'], {'plant_id': 'p_abc', 'area_m2': 120});
+      final deleted = await api.deleteZone(7);
+      expect(deleted.valueOrNull, contains('حذف'));
+      expect(calls, ['POST /api/zones', 'POST /api/plants', 'PATCH /api/zones/7', 'DELETE /api/zones/7']);
+    });
 
     test('sends the API key header and parses status', () async {
       late http.Request captured;

@@ -11,6 +11,7 @@ import '../models/scan_result.dart';
 import '../models/sensor_reading.dart';
 import '../models/weather_info.dart';
 import '../models/weekly_stats.dart';
+import '../models/zone.dart';
 
 /// Contract shared by the real backend client and the in-app mock.
 abstract interface class IrrigationApi {
@@ -37,6 +38,23 @@ abstract interface class IrrigationApi {
   });
   Future<Result<CommandResult>> syncSystem();
   Future<Result<CommandResult>> rebootHardware();
+
+  Future<Result<List<Zone>>> getZones();
+  Future<Result<ZonesSummary>> getSummary(StatsRange range);
+  Future<Result<List<HardwareItem>>> getHardware();
+  Future<Result<Zone>> createZone({
+    required String name,
+    required double areaM2,
+    required IrrigationType irrigationType,
+    List<int> sensorIds = const [],
+    List<int> pumpIds = const [],
+  });
+
+  /// Deletes the zone. The backend stops the zone's pumps first.
+  Future<Result<String>> deleteZone(int zoneId);
+
+  /// Creates the plant, then puts it into the zone together with the area (m²).
+  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2});
 
   void dispose();
 }
@@ -182,6 +200,59 @@ class ApiService implements IrrigationApi {
         await _http.post('/api/system/reboot', body: {'confirm': true}),
         CommandResult.fromJson,
       );
+
+  @override
+  Future<Result<List<Zone>>> getZones() async => _parseList(await _http.get('/api/zones'), Zone.fromJson);
+
+  @override
+  Future<Result<ZonesSummary>> getSummary(StatsRange range) async =>
+      _parse(await _http.get('/api/summary', query: {'range': range.apiName}), ZonesSummary.fromJson);
+
+  @override
+  Future<Result<List<HardwareItem>>> getHardware() async {
+    final sensors = _parseList(await _http.get('/api/sensors'), HardwareItem.sensor);
+    final pumps = _parseList(await _http.get('/api/pumps'), HardwareItem.pump);
+    if (sensors case Failure(:final error)) return Result.failure(error);
+    if (pumps case Failure(:final error)) return Result.failure(error);
+    return Result.success([...sensors.valueOrNull!, ...pumps.valueOrNull!]);
+  }
+
+  @override
+  Future<Result<Zone>> createZone({
+    required String name,
+    required double areaM2,
+    required IrrigationType irrigationType,
+    List<int> sensorIds = const [],
+    List<int> pumpIds = const [],
+  }) async =>
+      _parse(
+        await _http.post('/api/zones', body: {
+          'name': name,
+          'area_m2': areaM2,
+          'irrigation_type': irrigationType.apiName,
+          'sensor_ids': sensorIds,
+          'pump_ids': pumpIds,
+        }),
+        Zone.fromJson,
+      );
+
+  @override
+  Future<Result<String>> deleteZone(int zoneId) async {
+    final raw = await _http.delete('/api/zones/$zoneId');
+    return _parse(raw, (json) => asString(json['message_ar'], 'تم الحذف.'));
+  }
+
+  @override
+  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2}) async {
+    final created = await _http.post('/api/plants', body: plant.toJson());
+    if (created case Failure(:final error)) return Result.failure(error);
+    final plantId = asString(asMap(created.valueOrNull)['id']);
+    if (plantId.isEmpty) return Result.failure(AppException.invalidResponse());
+    return _parse(
+      await _http.patch('/api/zones/$zoneId', body: {'plant_id': plantId, 'area_m2': areaM2}),
+      Zone.fromJson,
+    );
+  }
 
   @override
   void dispose() => _http.close();

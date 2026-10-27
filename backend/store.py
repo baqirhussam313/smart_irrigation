@@ -168,6 +168,16 @@ class Store:
     def update_zone(self, zone_id: int, **fields: Any) -> None:
         self._update_row("zones", zone_id, fields)
 
+    def delete_zone(self, zone_id: int) -> None:
+        """Remove the zone and its history. Sensors and pumps are kept but released (zone_id NULL)."""
+        self.db.execute("UPDATE sensors SET zone_id = NULL WHERE zone_id = ?", (zone_id,))
+        self.db.execute("UPDATE pumps SET zone_id = NULL WHERE zone_id = ?", (zone_id,))
+        self.db.execute("UPDATE readings SET zone_id = NULL WHERE zone_id = ?", (zone_id,))
+        self.db.execute("DELETE FROM alerts WHERE zone_id = ?", (zone_id,))
+        self.db.execute("DELETE FROM decisions WHERE zone_id = ?", (zone_id,))
+        self.db.execute("DELETE FROM daily_stats WHERE zone_id = ?", (zone_id,))
+        self.db.execute("DELETE FROM zones WHERE id = ?", (zone_id,))
+
     # ------------------------------------------------------------ sensors
 
     def create_sensor(self, device_id: str, name: str, zone_id: int | None, now: datetime) -> int:
@@ -196,6 +206,10 @@ class Store:
 
     def update_sensor(self, sensor_id: int, **fields: Any) -> None:
         self._update_row("sensors", sensor_id, fields)
+
+    def delete_sensor(self, sensor_id: int) -> None:
+        self.db.execute("DELETE FROM readings WHERE sensor_id = ?", (sensor_id,))
+        self.db.execute("DELETE FROM sensors WHERE id = ?", (sensor_id,))
 
     # ------------------------------------------------------------ pumps
 
@@ -232,6 +246,9 @@ class Store:
 
     def update_pump(self, pump_id: int, **fields: Any) -> None:
         self._update_row("pumps", pump_id, fields)
+
+    def delete_pump(self, pump_id: int) -> None:
+        self.db.execute("DELETE FROM pumps WHERE id = ?", (pump_id,))
 
     def save_pump_runtime(self, pump_id: int, runtime: dict[str, Any]) -> None:
         assignments = ", ".join(f"{column} = ?" for column in _PUMP_RUNTIME_COLUMNS)

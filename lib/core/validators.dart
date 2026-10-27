@@ -65,3 +65,22 @@ bool _isValidIpv4(String host) {
   }
   return true;
 }
+
+/// Parses a decimal typed by the user. Accepts a comma and Arabic-Indic digits.
+double? parseNumber(String? input) {
+  var text = (input ?? '').trim().replaceAll(',', '.').replaceAll('٫', '.');
+  const arabicDigits = '٠١٢٣٤٥٦٧٨٩';
+  for (var i = 0; i < arabicDigits.length; i++) {
+    text = text.replaceAll(arabicDigits[i], '$i');
+  }
+  final value = double.tryParse(text);
+  return (value == null || value.isNaN || value.isInfinite) ? null : value;
+}
+
+/// Form validator for a number inside [min]..[max]. Returns an Arabic message or null.
+String? validateRange(String? input, {required String label, required double min, required double max}) {
+  final value = parseNumber(input);
+  if (value == null) return 'أدخل $label كرقم.';
+  if (value < min || value > max) return '$label يجب أن تكون بين $min و$max.';
+  return null;
+}

@@ -58,7 +58,7 @@ Rate limit: `RATE_LIMIT` per client IP (default `60/minute`) on every route exce
 
 Water saved is calculated once, by the same function for `GET /api/status` and `GET /api/stats`, as `saved = fixed schedule volume − actual volume` (per day, never below zero, summed over the range).
 
-The fixed schedule is the zone's `baseline_daily_liters` (default 240 L = 2 runs × 10 min × 12 L/min). Today counts only the share of the schedule that has already elapsed. `GET /api/status?range=weekly|daily` returns the value for that range (default `weekly`) in `water_saved_liters`, equal to `water_saved_liters` of `GET /api/stats?range=…` for the same zone.
+The fixed schedule is the zone's `baseline_daily_liters` (default 240 L = 2 runs × 10 min × 12 L/min). Days before the zone was created count nothing (no schedule existed yet), unless data was recorded for them. Today counts only the share of the schedule that has already elapsed. `GET /api/status?range=weekly|daily` returns the value for that range (default `weekly`) in `water_saved_liters`, equal to `water_saved_liters` of `GET /api/stats?range=…` for the same zone.
 
 ## Status and control (`X-API-Key`)
 
@@ -154,6 +154,9 @@ Body `{"plant_id": "jasmine", "zone_id": 2}`. Accepts a plant id or a template i
 * `plant_id: null` on PATCH clears the plant.
 * Response: `{"zone_id", "name", "plant_id", "sensor_ids", "pump_ids", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters", "auto_mode", "created_at"}`.
 
+### `DELETE /api/zones/{id}`
+Stops every pump of the zone first (reason `zone_deleted`, accounted to the daily cap), then deletes the zone with its alerts, decisions and daily stats. Its sensors and pumps are kept with `zone_id: null` and can be put into another zone. Response `{"ok": true, "message_ar": "...", "pumps_stopped": 1}`. When the first (main) zone is deleted the legacy routes without `zone_id` move to the next zone, or answer `404 zone_not_found` when none is left.
+
 ### `GET /api/zones/{id}/status?range=`
 Same as `GET /api/status?zone_id={id}`.
 
@@ -232,6 +235,9 @@ Same fields without `token`.
 
 ### `POST /api/sensors` (201) · `GET /api/sensors`
 Body `{"device_id", "name", "zone_id"}` (`zone_id` optional). Returns `{"sensor_id", "device_id", "zone_id", "name", "last_seen"}`.
+
+### `DELETE /api/sensors/{id}` · `DELETE /api/pumps/{id}` (204)
+A pump is stopped before it is removed. A sensor's stored readings are deleted with it. `404` when the id does not exist.
 
 ### `POST /api/pumps` (201) · `GET /api/pumps` · `PATCH /api/pumps/{id}`
 Create: `{"device_id", "kind": "water"|"fertilizer", "name", "flow_lpm", "zone_id"}`.
