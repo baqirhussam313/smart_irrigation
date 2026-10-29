@@ -11,6 +11,7 @@ PumpName = Literal["water", "fertilizer"]
 AlertType = Literal["pipe_leak", "pump_failure", "sensor_offline", "low_battery", "sensor_out_of_range"]
 AlertSeverity = Literal["info", "warning", "critical"]
 StatsRange = Literal["daily", "weekly"]
+WeatherScenario = Literal["mild", "hot_summer", "freezing_winter", "cool_day", "rain", "windy"]
 Scenario = Literal["none", "leak", "pump_failure", "offline", "out_of_range", "low_battery", "rain", "random"]
 IrrigationType = Literal["drip", "sprinkler", "surface"]
 SensorKind = Literal["moisture", "npk", "temperature", "water_level"]
@@ -77,6 +78,16 @@ class WeatherSettingsRequest(StrictModel):
     enabled: StrictBool
 
 
+class LocationUpdate(StrictModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class WeatherScenarioRequest(StrictModel):
+    scenario: WeatherScenario
+
+
 class ScenarioRequest(StrictModel):
     scenario: Scenario
     zone_id: int | None = Field(default=None, ge=1)
@@ -137,6 +148,16 @@ class ZoneCreate(StrictModel):
     irrigation_type: IrrigationType = "drip"
     irrigation_efficiency: float | None = Field(default=None, ge=0.2, le=1.0, description="Defaults from irrigation_type")
     baseline_daily_liters: float = Field(default=240.0, ge=0, le=MAX_AREA_M2)
+    latitude: float | None = Field(default=None, ge=-90, le=90, description="Optional override of the global location")
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    location_name: str | None = Field(default=None, min_length=1, max_length=80)
+    notifications_enabled: StrictBool = True
+
+    @model_validator(mode="after")
+    def _both_coordinates(self) -> "ZoneCreate":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be given together")
+        return self
 
 
 class ZoneUpdate(StrictModel):
@@ -148,6 +169,17 @@ class ZoneUpdate(StrictModel):
     irrigation_type: IrrigationType | None = None
     irrigation_efficiency: float | None = Field(default=None, ge=0.2, le=1.0)
     baseline_daily_liters: float | None = Field(default=None, ge=0, le=MAX_AREA_M2)
+    latitude: float | None = Field(default=None, ge=-90, le=90, description="null (with longitude) removes the override")
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    location_name: str | None = Field(default=None, min_length=1, max_length=80)
+    notifications_enabled: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _both_coordinates(self) -> "ZoneUpdate":
+        given = self.model_fields_set
+        if ("latitude" in given) != ("longitude" in given) or (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be given together")
+        return self
 
 
 class PlantCreate(StrictModel):
@@ -503,6 +535,42 @@ class ZoneInfo(BaseModel):
     baseline_daily_liters: float
     auto_mode: bool
     created_at: datetime
+    latitude: float | None = None
+    longitude: float | None = None
+    location_name: str | None = None
+    notifications_enabled: StrictBool = True
+
+
+class LocationInfo(BaseModel):
+    latitude: float
+    longitude: float
+    name: str | None
+    is_default: bool
+
+
+class AdviceWindow(BaseModel):
+    start: datetime
+    end: datetime
+    start_local: str
+    end_local: str
+
+
+class IrrigationAdviceInfo(BaseModel):
+    zone_id: int
+    allowed_now: bool
+    reason_code: str
+    reason_ar: str
+    preferred_window: AdviceWindow | None
+    next_window: AdviceWindow | None
+    season: str
+    season_ar: str
+    estimated: bool
+    critical_override: bool
+    frost_blocked: bool
+    weather_available: bool
+    weather_message_ar: str | None = None
+    factors: dict
+    generated_at: datetime
 
 
 class PumpCommand(BaseModel):
@@ -540,6 +608,7 @@ class ZoneOverview(BaseModel):
     status: StatusResponse
     reading: SensorReading | None = None
     summary: ZoneSummaryItem
+    advice: IrrigationAdviceInfo | None = None
 
 
 class OverviewResponse(BaseModel):

@@ -32,7 +32,10 @@ _UPDATABLE: dict[str, frozenset[str]] = {
         }
     ),
     "zones": frozenset(
-        {"name", "plant_id", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters", "auto_mode"}
+        {
+            "name", "plant_id", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters",
+            "auto_mode", "latitude", "longitude", "location_name", "notifications_enabled",
+        }
     ),
     "sensors": frozenset({"zone_id", "name", "kind", "last_reading_id", "last_seen"}),
     "pumps": frozenset({"zone_id", "name", "flow_lpm"}),
@@ -178,10 +181,13 @@ class Store:
     def create_zone(self, zone: dict, now: datetime) -> int:
         return self.db.insert(
             "INSERT INTO zones(name, plant_id, area_m2, irrigation_type, irrigation_efficiency,"
-            " baseline_daily_liters, auto_mode, created_at) VALUES(?, ?, ?, ?, ?, ?, 0, ?)",
+            " baseline_daily_liters, auto_mode, created_at, latitude, longitude, location_name, notifications_enabled)"
+            " VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
             (
                 zone["name"], zone.get("plant_id"), zone.get("area_m2", 0.0), zone.get("irrigation_type", "drip"),
                 zone.get("irrigation_efficiency", 0.9), zone.get("baseline_daily_liters", 240.0), now.isoformat(),
+                zone.get("latitude"), zone.get("longitude"), zone.get("location_name"),
+                int(zone.get("notifications_enabled", True)),
             ),
         )
 
@@ -189,6 +195,7 @@ class Store:
     def _zone(row: dict | None) -> dict | None:
         if row is not None:
             row["auto_mode"] = bool(row["auto_mode"])
+            row["notifications_enabled"] = bool(row["notifications_enabled"])
         return row
 
     def get_zone(self, zone_id: int) -> dict | None:
@@ -377,14 +384,15 @@ class Store:
     # ------------------------------------------------------------ decisions
 
     def insert_decision(
-        self, zone_id: int, now: datetime, code: str, text_ar: str, water: bool | None, fertilizer: bool | None
+        self, zone_id: int, now: datetime, code: str, text_ar: str, water: bool | None, fertilizer: bool | None,
+        timing_code: str | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO decisions(zone_id, ts, code, text_ar, water_action, fertilizer_action)"
-            " VALUES(?, ?, ?, ?, ?, ?)",
+            "INSERT INTO decisions(zone_id, ts, code, text_ar, water_action, fertilizer_action, timing_code)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?)",
             (
                 zone_id, now.isoformat(), code, text_ar,
-                None if water is None else int(water), None if fertilizer is None else int(fertilizer),
+                None if water is None else int(water), None if fertilizer is None else int(fertilizer), timing_code,
             ),
         )
 

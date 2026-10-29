@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -175,6 +175,16 @@ CREATE INDEX idx_pairing_hash ON pairing_codes(code_hash);
 """
 
 
+# Irrigation timing: an optional per-zone location, a per-zone notifications switch and the timing reason of each decision.
+MIGRATION_V4 = """
+ALTER TABLE zones ADD COLUMN latitude REAL;
+ALTER TABLE zones ADD COLUMN longitude REAL;
+ALTER TABLE zones ADD COLUMN location_name TEXT;
+ALTER TABLE zones ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE decisions ADD COLUMN timing_code TEXT;
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -204,6 +214,9 @@ class Database:
                 version = 2
             if version == 2:
                 self._conn.executescript("BEGIN;" + MIGRATION_V3 + "PRAGMA user_version = 3; COMMIT;")
+                version = 3
+            if version == 3:
+                self._conn.executescript("BEGIN;" + MIGRATION_V4 + "PRAGMA user_version = 4; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

@@ -35,6 +35,9 @@ from models import (
     DeviceUpdate,
     HealthResponse,
     IngestResult,
+    IrrigationAdviceInfo,
+    LocationInfo,
+    LocationUpdate,
     ModeRequest,
     OverviewResponse,
     PairingCode,
@@ -64,6 +67,7 @@ from models import (
     SummaryResponse,
     WaterNeed,
     WeatherInfo,
+    WeatherScenarioRequest,
     WeatherSettingsRequest,
     ZoneCreate,
     ZoneInfo,
@@ -119,6 +123,11 @@ def create_app(
     pair_limiter = IpRateLimiter(settings.pair_rate_limit)  # strict, for POST /api/devices/pair only
     key_limiter = ApiKeyRateLimiter(settings.rate_limit_key, settings.api_key, exempt_paths=exempt)
 
+    async def refresh_weather(force: bool = False) -> None:
+        """Keep the forecast of the global location and of every zone with its own location fresh."""
+        for place in await run_in_threadpool(controller.weather_locations):
+            await weather.refresh(force=force, location=place)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         task: asyncio.Task | None = None
@@ -128,7 +137,7 @@ def create_app(
                 try:
                     await run_in_threadpool(controller.tick)
                     if controller.weather_sync:
-                        await weather.refresh()
+                        await refresh_weather()
                 except Exception:  # keep the control loop alive no matter what
                     logger.exception("background tick failed")
                 await asyncio.sleep(settings.tick_seconds)
@@ -195,7 +204,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=[API_KEY_HEADER, "Content-Type"],
         max_age=600,
     )
@@ -330,21 +339,40 @@ def create_app(
     @api.get("/overview", response_model=OverviewResponse)
     async def overview(range: StatsRange = Query("weekly")) -> dict:  # noqa: A002
         if controller.weather_sync:
-            await weather.refresh()
+            await refresh_weather()
         return await run_in_threadpool(controller.overview, range)
 
     @api.get("/weather", response_model=WeatherInfo)
     async def get_weather(zone_id: int | None = ZoneQuery) -> dict:
         if controller.weather_sync:
-            await weather.refresh()
+            await refresh_weather()
         return await run_in_threadpool(controller.weather_view, zone_id)
 
     @api.post("/settings/weather", response_model=CommandResult)
     async def weather_settings(body: WeatherSettingsRequest, request: Request) -> CommandResult:
         outcome = await run_in_threadpool(controller.set_weather_sync, body.enabled, "admin", client_ip(request))
         if body.enabled:
-            await weather.refresh(force=True)
+            await refresh_weather(force=True)
         return result(outcome)
+
+    @api.get("/settings/location", response_model=LocationInfo)
+    def get_location() -> dict:
+        return controller.get_location()
+
+    @api.put("/settings/location", response_model=LocationInfo)
+    async def put_location(body: LocationUpdate, request: Request) -> dict:
+        location = await run_in_threadpool(controller.set_location, body, "admin", client_ip(request))
+        await refresh_weather(force=True)
+        return location
+
+    @api.post("/mock/weather", response_model=CommandResult)
+    async def mock_weather(body: WeatherScenarioRequest, request: Request) -> CommandResult:
+        if settings.weather_source != "mock":
+            raise ApiError(409, "not_mock_weather", "سيناريوهات الطقس متاحة عندما يكون مصدر الطقس محاكاة فقط.")
+        weather.set_mock_scenario(body.scenario)
+        audit.log("admin", "set_weather_scenario", "ok", ip=client_ip(request), params={"scenario": body.scenario})
+        await refresh_weather(force=True)
+        return result(CommandOutcome(True, "ok", f"تم تفعيل سيناريو الطقس: {body.scenario}."))
 
     @api.get("/alerts", response_model=list[Alert])
     def alerts(zone_id: int | None = Query(default=None, ge=1)) -> list[dict]:
@@ -399,7 +427,7 @@ def create_app(
     async def system_sync(body: ConfirmRequest, request: Request) -> CommandResult:
         require_confirm(body)
         if controller.weather_sync:
-            await weather.refresh(force=True)
+            await refresh_weather(force=True)
         return result(await run_in_threadpool(controller.mark_sync, "admin", client_ip(request)))
 
     @api.post("/system/reboot", response_model=CommandResult)
@@ -504,10 +532,17 @@ def create_app(
     def zone_stats(zone_id: int = Path(ge=1), range: StatsRange = Query("daily")) -> dict:  # noqa: A002
         return controller.zone_stats(controller.require_zone(zone_id)["id"], range)
 
+    @api.get("/zones/{zone_id}/irrigation-advice", response_model=IrrigationAdviceInfo)
+    async def zone_irrigation_advice(zone_id: int = Path(ge=1)) -> dict:
+        zone = controller.require_zone(zone_id)
+        if controller.weather_sync:
+            await weather.refresh(location=controller.zone_location(zone))
+        return await run_in_threadpool(controller.irrigation_advice, zone_id)
+
     @api.get("/zones/{zone_id}/water-need", response_model=WaterNeed)
     async def zone_water_need(zone_id: int = Path(ge=1)) -> dict:
         controller.require_zone(zone_id)
-        await weather.refresh()  # ET0 is needed even when weather sync for the AI is off
+        await refresh_weather()  # ET0 is needed even when weather sync for the AI is off
         return await run_in_threadpool(controller.water_need, zone_id)
 
     # ------------------------------------------------------------ microcontroller API

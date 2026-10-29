@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
 import '../models/zone.dart';
+import '../models/irrigation_advice.dart';
 import 'glow_card.dart';
+import 'irrigation_advice_card.dart';
 
 String formatLiters(double v) =>
     v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
@@ -18,6 +20,7 @@ class ZoneCard extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     this.deleting = false,
+    this.advice,
   });
 
   final Zone zone;
@@ -27,6 +30,7 @@ class ZoneCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final bool deleting;
+  final IrrigationAdvice? advice;
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +96,8 @@ class ZoneCard extends StatelessWidget {
             '${zone.sensorCount} حساس · ${zone.pumpCount} مضخة',
             style: muted,
           ),
+          const SizedBox(height: 8),
+          IrrigationAdviceLine(advice: advice),
           if (summary != null) ...[
             const Divider(height: 24),
             Row(

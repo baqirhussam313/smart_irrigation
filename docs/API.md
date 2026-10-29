@@ -278,6 +278,15 @@ Open-Meteo data cached for 15 minutes. The app never calls the provider directly
 ```
 `rain_probability` is the maximum over the next 6 hours. `ai_decision` is the zone's.
 
+### `GET /api/settings/location` · `PUT /api/settings/location`
+`{"latitude": 33.3152, "longitude": 44.3661, "name": "..."}` (name optional). Latitude -90..90 and longitude -180..180, else `422`. Default: Baghdad. Zones may override it with their own `latitude`/`longitude`.
+
+### `GET /api/zones/{id}/irrigation-advice`
+When to irrigate this zone (user key only): `allowed_now`, `reason_code`, `reason_ar`, `preferred_window`, `next_window`, `season`, `estimated`, `critical_override`, `frost_blocked`, `weather_available`, `weather_message_ar`, `factors`. The rules and thresholds are heuristics, see `docs/README.md` section 2c.
+
+### `POST /api/mock/weather`
+Only with `WEATHER_SOURCE=mock`: `{"scenario": "hot_summer"}` (`mild`, `hot_summer`, `freezing_winter`, `cool_day`, `rain`, `windy`).
+
 ### `POST /api/settings/weather`
 Body `{"enabled": false}`. When off, the background loop stops fetching weather and the AI ignores rain probability.
 

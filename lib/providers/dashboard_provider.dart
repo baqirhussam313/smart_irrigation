@@ -10,6 +10,7 @@ import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/sensor_reading.dart';
 import '../models/weather_info.dart';
+import '../services/notification_service.dart';
 import '../services/service_locator.dart';
 
 enum LinkState { connecting, connected, deviceOffline, unreachable }
@@ -141,10 +142,22 @@ class DashboardProvider extends ChangeNotifier {
     // The first load only records existing alerts; later ones trigger notifications.
     if (_alertsPrimed && _notificationsEnabled()) {
       for (final alert in fresh) {
-        _locator.notifications.showAlert(alert);
+        final notification = notificationFor(alert);
+        if (notification != null) _locator.notifications.showAlert(notification);
       }
     }
     _alertsPrimed = true;
+  }
+
+  /// The notification of [alert], titled with its own zone's name and grouped under that zone.
+  /// Null when that zone has notifications switched off or no longer exists: an alert never
+  /// notifies under another zone.
+  ZoneNotification? notificationFor(Alert alert) {
+    final id = alert.zoneId;
+    if (id == null) return ZoneNotification.of(alert, zoneId: null, zoneName: 'تنبيه عام');
+    final zone = zoneOverview(id)?.zone;
+    if (zone == null || !zone.notificationsEnabled) return null;
+    return ZoneNotification.of(alert, zoneId: id, zoneName: zone.name);
   }
 
   Future<Result<CommandResult>> setZoneAuto(int zoneId, bool auto) =>

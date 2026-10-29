@@ -102,6 +102,14 @@ List<Widget> _grouped(BuildContext context, List<Alert> alerts) {
                 style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
+            if (id != null && zones.zoneById(id)?.notificationsEnabled == false)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: Tooltip(
+                  message: 'إشعارات هذه المجموعة متوقفة',
+                  child: Icon(Icons.notifications_off_rounded, size: 16, color: AppColors.textMuted, key: ValueKey('muted-$id')),
+                ),
+              ),
             Text(
               '${byZone[id]!.where((a) => a.active).length} نشطة',
               style: textTheme.labelMedium?.copyWith(color: AppColors.textSecondary),

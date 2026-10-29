@@ -75,6 +75,14 @@ class ApiHttpClient {
     };
   }
 
+  Future<Result<dynamic>> put(String path, {required Object body}) async {
+    final headers = await _headers(json: true);
+    return switch (headers) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) => _send(() => _client.put(_uri(path), headers: value, body: jsonEncode(body))),
+    };
+  }
+
   Future<Result<dynamic>> patch(String path, {required Object body}) async {
     final headers = await _headers(json: true);
     return switch (headers) {

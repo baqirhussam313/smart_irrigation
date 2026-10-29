@@ -1,5 +1,6 @@
 import '../core/json.dart';
 import 'alert.dart';
+import 'irrigation_advice.dart';
 import 'irrigation_status.dart';
 import 'sensor_reading.dart';
 import 'weather_info.dart';
@@ -12,6 +13,7 @@ class ZoneOverview {
     required this.status,
     required this.reading,
     required this.summary,
+    this.advice,
   });
 
   final Zone zone;
@@ -19,11 +21,15 @@ class ZoneOverview {
   final SensorReading? reading;
   final ZoneSummary summary;
 
+  /// When to irrigate this zone (null if the server did not send it).
+  final IrrigationAdvice? advice;
+
   ZoneOverview withStatus(IrrigationStatus value) => ZoneOverview(
     zone: zone,
     status: value,
     reading: reading,
     summary: summary,
+    advice: advice,
   );
 
   factory ZoneOverview.fromJson(Map<String, dynamic> json) => ZoneOverview(
@@ -33,6 +39,9 @@ class ZoneOverview {
         ? SensorReading.fromJson(asMap(json['reading']))
         : null,
     summary: ZoneSummary.fromJson(asMap(json['summary'])),
+    advice: json['advice'] is Map<String, dynamic>
+        ? IrrigationAdvice.fromJson(asMap(json['advice']), zoneId: asInt(asMap(json['zone'])['zone_id']))
+        : null,
   );
 }
 

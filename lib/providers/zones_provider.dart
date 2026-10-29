@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/app_exception.dart';
 import '../core/result.dart';
+import '../models/irrigation_advice.dart';
 import '../models/weekly_stats.dart';
 import '../models/zone.dart';
 import '../services/service_locator.dart';
@@ -79,6 +80,8 @@ class ZonesProvider extends ChangeNotifier {
     String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
+    ZoneLocation? location,
+    bool notificationsEnabled = true,
   }) async {
     final result = await _locator.api.createZone(
       name: name,
@@ -87,6 +90,8 @@ class ZonesProvider extends ChangeNotifier {
       plantId: plantId,
       sensorIds: sensorIds,
       pumpIds: pumpIds,
+      location: location,
+      notificationsEnabled: notificationsEnabled,
     );
     if (result.isSuccess) await load();
     return result;
@@ -100,6 +105,9 @@ class ZonesProvider extends ChangeNotifier {
     String? plantId,
     List<int>? sensorIds,
     List<int>? pumpIds,
+    ZoneLocation? location,
+    bool clearLocation = false,
+    bool? notificationsEnabled,
   }) async {
     final result = await _locator.api.updateZone(
       zoneId,
@@ -109,10 +117,16 @@ class ZonesProvider extends ChangeNotifier {
       plantId: plantId,
       sensorIds: sensorIds,
       pumpIds: pumpIds,
+      location: location,
+      clearLocation: clearLocation,
+      notificationsEnabled: notificationsEnabled,
     );
     if (result.isSuccess) await load();
     return result;
   }
+
+  /// Switches the notifications of one zone only.
+  Future<Result<Zone>> setNotifications(int zoneId, bool enabled) => update(zoneId, notificationsEnabled: enabled);
 
   Future<Result<String>> delete(int zoneId) async {
     _deleting.add(zoneId);

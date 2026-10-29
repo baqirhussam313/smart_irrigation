@@ -6,10 +6,14 @@ import '../app/theme.dart';
 import '../core/validators.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/settings_provider.dart';
+import '../services/irrigation_timing.dart' show MockWeather;
+import '../services/mock_api_service.dart';
+import '../services/service_locator.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
 import 'devices_screen.dart';
+import 'location_screen.dart';
 
 /// الإعدادات — connection, API key, notifications, weather and system actions.
 class SettingsScreen extends StatefulWidget {
@@ -259,6 +263,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
+        const SectionTitle('الموقع وتوقيت الري', icon: Icons.place_rounded),
+        GlowCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LocationScreen())),
+          child: ListTile(
+            key: const ValueKey('open-location'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.place_rounded, color: AppColors.accent),
+            title: const Text('الموقع'),
+            subtitle: Text('الطقس ووقت الشروق والفصل يُحسبون لهذا المكان',
+                style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
+            trailing: const Icon(Icons.chevron_left_rounded),
+          ),
+        ),
+        if (mock) ...[const SizedBox(height: 12), const _MockWeatherCard()],
+        const SizedBox(height: 20),
         const SectionTitle('الإشعارات والطقس', icon: Icons.notifications_active_rounded),
         GlowCard(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -328,6 +348,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Mock mode only: switches the simulated weather scenario and the simulated hour of day, so the
+/// timing rules (hot summer, freezing winter, rain, midday) can be demonstrated without waiting.
+class _MockWeatherCard extends StatefulWidget {
+  const _MockWeatherCard();
+
+  @override
+  State<_MockWeatherCard> createState() => _MockWeatherCardState();
+}
+
+class _MockWeatherCardState extends State<_MockWeatherCard> {
+  static const _hours = [3, 5, 8, 12, 19];
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.read<ServiceLocator>().api;
+    if (api is! MockApiService) return const SizedBox.shrink();
+    final textTheme = Theme.of(context).textTheme;
+    void changed() {
+      setState(() {});
+      context.read<DashboardProvider>().refresh(silent: true);
+    }
+
+    return GlowCard(
+      key: const ValueKey('mock-weather-card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('محاكاة الطقس (وضع المحاكاة)', style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(
+            'الصيف الحار = بغداد في تموز، الشتاء المتجمد = موسكو في كانون الثاني.',
+            style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final scenario in MockWeather.values)
+                ChoiceChip(
+                  key: ValueKey('mock-weather-${scenario.apiName}'),
+                  label: Text(scenario.labelAr),
+                  selected: api.weatherScenario == scenario,
+                  onSelected: (_) {
+                    api.setWeatherScenario(scenario);
+                    changed();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text('ساعة المحاكاة', style: textTheme.labelLarge),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final hour in _hours)
+                ChoiceChip(
+                  key: ValueKey('mock-hour-$hour'),
+                  label: Text('${hour % 12 == 0 ? 12 : hour % 12}:00 ${hour < 12 ? 'ص' : 'م'}'),
+                  selected: api.simulatedHour == hour,
+                  onSelected: (_) {
+                    api.setSimulatedHour(hour);
+                    changed();
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

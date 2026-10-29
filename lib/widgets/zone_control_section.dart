@@ -7,6 +7,7 @@ import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../screens/zone_detail_screen.dart';
 import 'glow_card.dart';
+import 'irrigation_advice_card.dart';
 
 /// What a zone is doing right now, for its card.
 ({String label, Color color}) zoneStatusOf(ZoneOverview overview) {
@@ -96,6 +97,8 @@ class ZoneControlSection extends StatelessWidget {
                           : _fact(context, Icons.check_circle_rounded, 'بلا تنبيهات', AppColors.accent),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  IrrigationAdviceLine(advice: overview.advice),
                 ],
               ),
             );

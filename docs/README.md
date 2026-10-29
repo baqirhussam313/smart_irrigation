@@ -184,6 +184,38 @@ On the device, send readings with `X-Device-Token: <token>` to `POST /api/device
 - **Pump flow:** `flow_lpm` is empty by default. Until you set it (`PATCH /api/pumps/{id}`), volumes are marked *estimated* in statistics and summaries.
 - Each zone runs its own AI decisions, statistics and alerts. The two-dimensional map and the 3D view are not part of this phase.
 
+## 2c. When to irrigate: location, season and weather
+
+In auto mode the AI decides **when** to irrigate as well as how much. The rules live in `backend/rules.py` (`irrigation_advice(zone, now, weather)`); every number is a named constant in `backend/config.py`.
+
+> **These thresholds are heuristics.** They come from widely repeated irrigation advice (water early in hot weather, never onto frozen ground, not into rain or strong wind). They have **not been validated for a specific crop, soil or climate**. Before relying on them check them against FAO irrigation papers (for example FAO-56 and FAO Irrigation and Drainage Paper 24/33) and your local agricultural extension service, and change the constants accordingly.
+
+| Rule | Constant (config.py) | Default | Effect |
+|---|---|---|---|
+| Frost, air | `FROST_AIR_TEMP_C`, `FROST_LOOKAHEAD_HOURS` | 2 C, 6 h | Forecast air temperature at or below it in the next 6 h blocks irrigation. **Never overridden.** |
+| Frost, soil | `FROST_SOIL_TEMP_C` | 2 C | Soil temperature (zone sensor or forecast) at or below it blocks irrigation. Never overridden. |
+| Rain | `RAIN_BLOCK_PROBABILITY`, `RAIN_LOOKAHEAD_HOURS` | 60 %, 6 h | Postpones irrigation. |
+| Wind | `WIND_BLOCK_KMH`, `WIND_LOOKAHEAD_HOURS` | 16 km/h, 2 h | Postpones **sprinkler** zones only. Drip and surface zones ignore wind. |
+| Hot day | `HOT_DAY_MAX_C` | daily max >= 30 C | Window: 2 h before sunrise to 1 h after. Evening fallback (sunset to 2 h after) only if moisture is below the plant minimum. |
+| Mild day | `COOL_DAY_MAX_C` | 15 C to 30 C | Window: 1 h before sunrise to 3 h after. |
+| Cool day | `COOL_WINDOW_START_HOUR`, `COOL_WINDOW_END_HOUR` | daily max < 15 C | Window: 10:00 to 14:00 local, so water does not sit on the plant overnight. |
+| Critical dryness | `CRITICAL_MOISTURE_MARGIN` | 10 points | Moisture below the plant minimum minus 10 lets auto mode irrigate outside the window and through rain or wind, **but never during frost**. |
+| Season | (date + hemisphere) | | Meteorological seasons; the southern hemisphere (latitude < 0) is shifted six months. Used for display and explanations. |
+
+Local times come from the UTC offset Open-Meteo returns with `timezone=auto`, not from a fixed offset. Sunrise and sunset come from the forecast.
+
+**Location.** `GET`/`PUT /api/settings/location` (default Baghdad 33.3152, 44.3661; latitude -90..90, longitude -180..180, optional name). A zone may override it (`latitude`, `longitude`, `location_name` on `POST`/`PATCH /api/zones`; send `latitude: null, longitude: null` to remove). In the app: Settings -> الموقع (manual entry, and "استخدم موقعي" on phones).
+
+**Weather** is fetched by the backend only (hourly temperature, rain probability, wind, soil temperature; daily ET0, max temperature, sunrise, sunset), cached 15 minutes per location. If the provider fails the last forecast is kept (marked stale), the provider is not asked again for 60 s, and the failure is logged at most once a minute. With no forecast at all, sunrise and sunset are computed astronomically from latitude, longitude and date, the daily maximum falls back to the current temperature or a mild 25 C, and the advice is marked `estimated`. A cold soil sensor still blocks irrigation then.
+
+**Applying it.** Auto mode starts irrigation only when `allowed_now` is true (or the critical override applies); frost also stops a running automatic cycle. **Manual control is never blocked by timing**: the app shows a warning when the time is outside the recommended window. Every pump safety rule (maximum run, cooldown, daily cap) still applies on top. Each decision-log row stores its timing reason (`decisions.timing_code`).
+
+**API.** `GET /api/zones/{id}/irrigation-advice` (user key) returns `allowed_now`, `reason_code` (`frost_block`, `rain_postponed`, `wind_postponed`, `in_window`, `evening_fallback`, `outside_window`), `reason_ar`, `preferred_window`, `next_window` (each with `start`, `end` and local `start_local`/`end_local`), `season`, `estimated`, `critical_override`, `frost_blocked`, `weather_available`, `factors`. `GET /api/overview` carries the same object as `advice` on every zone.
+
+**Demo weather.** With `WEATHER_SOURCE=mock`, `POST /api/mock/weather {"scenario": "hot_summer"}` switches the simulated forecast (`mild`, `hot_summer`, `freezing_winter`, `cool_day`, `rain`, `windy`). In the app's own mock mode, Settings has the same switches plus a simulated hour of the day.
+
+**Notifications per zone.** Every zone has `notifications_enabled`. A local notification is titled "zone name - alert type" and grouped under that zone; an alert only ever notifies for its own zone.
+
 ## 3. Switching mock / real
 
 There are two independent switches:
@@ -237,6 +269,7 @@ too. Put the backend behind HTTPS (reverse proxy) for release.
 | Pump safety (max run, cooldown, daily caps, dry-run, offline block, emergency stop) | **Real** | `backend/rules.py`, enforced on every command |
 | AI irrigation rules per plant (moisture band, NPK deficit, rain postponement, heat) | **Real** | Rule engine, not a trained model |
 | Anomaly detection (leak, pump failure, offline, out of range, low battery) | **Real** | Rules on live data; scenarios are simulated |
+| Irrigation timing | **Real rules, heuristic thresholds** (see 2c) | Same logic in the backend and in the app's mock |
 | Weather | **Real** | Open-Meteo through the backend, cached 15 min (`WEATHER_SOURCE=mock` for offline) |
 | Leaf disease diagnosis | **Mocked** | `MockLeafClassifier`, deterministic per image; swap in a CV model implementing `LeafDiseaseClassifier` |
 | Historical statistics before the server started | **Mocked** | 8 weeks of seeded history for the main zone in mock mode (marked estimated); live usage is real |

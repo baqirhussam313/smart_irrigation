@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../core/http_client.dart';
 import '../models/app_settings.dart';
 import 'api_service.dart';
+import 'device_location_service.dart';
 import 'mock_api_service.dart';
 import 'notification_service.dart';
 import 'report_service.dart';
@@ -17,13 +18,16 @@ class ServiceLocator extends ChangeNotifier {
     required this.settingsStore,
     required this.notifications,
     ReportService? reports,
+    DeviceLocationService? deviceLocation,
     ApiFactory? apiFactory,
   })  : reports = reports ?? ReportService(),
+        deviceLocation = deviceLocation ?? GeolocatorLocationService(),
         _apiFactory = apiFactory ?? defaultApiFactory;
 
   final SettingsStore settingsStore;
   final NotificationService notifications;
   final ReportService reports;
+  final DeviceLocationService deviceLocation;
   final ApiFactory _apiFactory;
 
   IrrigationApi? _api;

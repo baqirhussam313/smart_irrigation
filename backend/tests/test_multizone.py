@@ -73,15 +73,15 @@ def test_dashboard_water_saved_matches_stats(client, clock):
 
 
 def test_water_saved_is_schedule_minus_actual(client, clock):
-    """The zone was created today: only today's share of the schedule (09:00 local = 37.5 %) counts, no earlier days."""
+    """The zone was created today: only today's share of the schedule (05:00 local) counts, no earlier days."""
     api(client, "post", "/api/pump", {"pump": "water", "on": True})
     clock.advance(60)  # 12 L/min assumed flow -> 12 L
     send_reading(client)
     api(client, "post", "/api/pump", {"pump": "water", "on": False})
     stats = client.get("/api/stats?range=daily", headers=ADMIN).json()
     assert stats["total_water_liters"] == 12.0
-    # clock.advance(60) moved the day fraction from 09:00 to 09:01
-    today_schedule = 240 * (9 * 3600 + 60) / 86400
+    # clock.advance(60) moved the day fraction from 05:00 to 05:01
+    today_schedule = 240 * (5 * 3600 + 60) / 86400
     assert stats["water_saved_liters"] == pytest.approx(today_schedule - 12.0, abs=0.1)
 
 
@@ -487,7 +487,7 @@ def test_water_need_warns_without_plant_and_reports_all_problems(make_client):
 
 
 def test_water_need_warns_when_et0_is_unavailable(tmp_path):
-    async def no_et0():
+    async def no_et0(lat, lon):
         return {
             "available": True, "temperature": 30.0, "humidity": 20.0, "wind_speed": 3.0, "weather_code": 0,
             "condition_ar": "صافٍ", "rain_probability": 0, "et0_mm": None,

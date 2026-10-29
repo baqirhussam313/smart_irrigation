@@ -4,7 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_irrigation/app/app.dart';
 import 'package:smart_irrigation/models/app_settings.dart';
 import 'package:smart_irrigation/models/device.dart';
+import 'package:smart_irrigation/models/zone.dart';
 import 'package:smart_irrigation/providers/settings_provider.dart';
+import 'package:smart_irrigation/services/device_location_service.dart';
+import 'package:smart_irrigation/services/irrigation_timing.dart';
 import 'package:smart_irrigation/services/mock_api_service.dart';
 import 'package:smart_irrigation/services/notification_service.dart';
 import 'package:smart_irrigation/services/service_locator.dart';
@@ -20,6 +23,7 @@ Future<SettingsProvider> _boot(WidgetTester tester) async {
   final locator = ServiceLocator(
     settingsStore: InMemorySettingsStore(initial: AppSettings.defaults),
     notifications: NoopNotificationService(),
+    deviceLocation: FixedLocationService((latitude: 24.7136, longitude: 46.6753)),
     apiFactory: (settings, store) => _mock = MockApiService(latency: Duration.zero),
   );
   final settings = SettingsProvider(locator);
@@ -100,6 +104,113 @@ void main() {
 
     await _tapText(tester, 'إيقاف طوارئ لهذه المجموعة');
     expect(find.textContaining('تم إيقاف مضخات المجموعة'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('timing: the home tile and the zone detail show the recommended window and its reason', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+    expect(find.descendant(of: find.byKey(const ValueKey('zone-tile-1')), matching: find.textContaining('أفضل وقت للري:')), findsOneWidget);
+    await _openMainZone(tester);
+    expect(find.text('وقت الري المناسب'), findsOneWidget);
+    expect(find.byKey(const ValueKey('advice-window')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('advice-window'))).data, matches(RegExp(r'^أفضل وقت للري: \d+:\d\d - \d+:\d\d (ص|م)$')));
+    expect(find.byKey(const ValueKey('advice-reason')), findsOneWidget);
+    expect(find.byKey(const ValueKey('advice-estimated')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('timing: weather sync off shows "الطقس غير متاح" and the estimated tag instead of an error', (tester) async {
+    await _boot(tester);
+    await _mock.setWeatherSync(false);
+    await _settle(tester);
+    await _openMainZone(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('advice-estimated')), findsWidgets);
+    expect(find.byKey(const ValueKey('advice-weather-unavailable')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('timing: a hot midday shows the warning above the manual pump switches, which stay usable', (tester) async {
+    await _boot(tester);
+    _mock.setWeatherScenario(MockWeather.hotSummer);
+    _mock.setSimulatedHour(12);
+    await _settle(tester);
+    await _openMainZone(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('manual-timing-warning')), findsOneWidget);
+    expect(find.textContaining('خارج وقت الري الموصى به'), findsWidgets);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('advice-window'))).data, startsWith('أفضل وقت للري:'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('timing: freezing winter says watering is forbidden', (tester) async {
+    await _boot(tester);
+    _mock.setWeatherScenario(MockWeather.freezingWinter);
+    await _settle(tester);
+    await _openMainZone(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await _settle(tester);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('advice-window'))).data, contains('ممنوع'));
+    expect(find.textContaining('خطر تجمّد'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('settings: location screen validates ranges, uses my location and saves', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+    await tester.tap(find.text('الإعدادات'));
+    await _settle(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('open-location')));
+    await tester.tap(find.byKey(const ValueKey('open-location')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('location-current')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('location-current'))).data, contains('33.3152'));
+
+    await tester.enterText(find.byKey(const ValueKey('location-lat')), '95');
+    await tester.tap(find.byKey(const ValueKey('save-location')));
+    await _settle(tester);
+    expect(find.textContaining('خط العرض يجب أن تكون'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('use-my-location')));
+    await _settle(tester);
+    expect(find.widgetWithText(TextFormField, '24.7136'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('save-location')));
+    await _settle(tester);
+    expect((await _mock.getLocation()).valueOrNull!.latitude, 24.7136);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('settings: mock mode has weather scenario switches', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+    await tester.tap(find.text('الإعدادات'));
+    await _settle(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('mock-weather-freezing_winter')));
+    await tester.tap(find.byKey(const ValueKey('mock-weather-freezing_winter')));
+    await _settle(tester);
+    expect(_mock.weatherScenario, MockWeather.freezingWinter);
+    await tester.tap(find.byKey(const ValueKey('mock-hour-12')));
+    await _settle(tester);
+    expect(_mock.simulatedHour, 12);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('notifications: each zone has its own switch and muting one leaves the others on', (tester) async {
+    await _boot(tester);
+    await _mock.createZone(name: 'الورد', areaM2: 5, irrigationType: IrrigationType.drip);
+    await _settle(tester);
+    await _openMainZone(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('zone-notifications')));
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('zone-notifications'))).value, isTrue);
+    await tester.tap(find.byKey(const ValueKey('zone-notifications')));
+    await _settle(tester);
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('zone-notifications'))).value, isFalse);
+    final zones = (await _mock.getZones()).valueOrNull!;
+    expect(zones.firstWhere((z) => z.id == 1).notificationsEnabled, isFalse);
+    expect(zones.firstWhere((z) => z.name == 'الورد').notificationsEnabled, isTrue);
     await tester.pumpWidget(const SizedBox());
   });
 

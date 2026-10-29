@@ -3,14 +3,32 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../models/alert.dart';
 
-/// Local notifications for anomaly alerts (gated by the Settings toggle).
+/// What a notification says and where it is grouped: always under the zone it belongs to.
+class ZoneNotification {
+  const ZoneNotification({required this.alert, required this.zoneName, required this.title, required this.groupKey});
+
+  /// Builds the notification of [alert] for the zone [zoneId] named [zoneName] (null id: a general alert).
+  factory ZoneNotification.of(Alert alert, {required int? zoneId, required String zoneName}) => ZoneNotification(
+        alert: alert,
+        zoneName: zoneName,
+        title: '$zoneName — ${alert.type.labelAr}',
+        groupKey: zoneId == null ? 'zone_general' : 'zone_$zoneId',
+      );
+
+  final Alert alert;
+  final String zoneName;
+  final String title;
+  final String groupKey;
+}
+
+/// Local notifications for anomaly alerts (gated by the Settings toggle and by each zone's own switch).
 abstract interface class NotificationService {
   Future<void> init();
 
   /// Asks the OS for permission (POST_NOTIFICATIONS on Android 13+).
   Future<bool> requestPermission();
 
-  Future<void> showAlert(Alert alert);
+  Future<void> showAlert(ZoneNotification notification);
 }
 
 class LocalNotificationService implements NotificationService {
@@ -74,8 +92,9 @@ class LocalNotificationService implements NotificationService {
   }
 
   @override
-  Future<void> showAlert(Alert alert) async {
+  Future<void> showAlert(ZoneNotification notification) async {
     if (!_ready) return;
+    final alert = notification.alert;
     final critical = alert.severity == AlertSeverity.critical;
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
@@ -84,15 +103,16 @@ class LocalNotificationService implements NotificationService {
         channelDescription: _channelDescription,
         importance: critical ? Importance.max : Importance.high,
         priority: critical ? Priority.max : Priority.high,
+        groupKey: notification.groupKey,
         styleInformation: BigTextStyleInformation(alert.message),
       ),
-      iOS: const DarwinNotificationDetails(),
-      macOS: const DarwinNotificationDetails(),
+      iOS: DarwinNotificationDetails(threadIdentifier: notification.groupKey),
+      macOS: DarwinNotificationDetails(threadIdentifier: notification.groupKey),
     );
     try {
       await _plugin.show(
         id: alert.id.hashCode & 0x7fffffff,
-        title: alert.type.labelAr,
+        title: notification.title,
         body: alert.message,
         notificationDetails: details,
       );
@@ -104,7 +124,7 @@ class LocalNotificationService implements NotificationService {
 
 /// Used in tests and on platforms without notification support.
 class NoopNotificationService implements NotificationService {
-  final List<Alert> shown = [];
+  final List<ZoneNotification> shown = [];
 
   @override
   Future<void> init() async {}
@@ -113,5 +133,5 @@ class NoopNotificationService implements NotificationService {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<void> showAlert(Alert alert) async => shown.add(alert);
+  Future<void> showAlert(ZoneNotification notification) async => shown.add(notification);
 }

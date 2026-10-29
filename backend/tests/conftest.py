@@ -20,8 +20,8 @@ DEVICE = {"X-Device-Token": DEVICE_TOKEN}
 
 class FakeClock:
     def __init__(self) -> None:
-        # 09:00 local time (UTC+3) so daily caps never roll over by accident.
-        self.now = datetime(2026, 5, 10, 6, 0, tzinfo=timezone.utc)
+        # 05:00 local time (UTC+3): inside the mild-day irrigation window in Baghdad, and far from midnight so daily caps never roll over.
+        self.now = datetime(2026, 5, 10, 2, 0, tzinfo=timezone.utc)
 
     def __call__(self) -> datetime:
         return self.now

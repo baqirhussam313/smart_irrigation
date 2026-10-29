@@ -119,6 +119,7 @@ class ZonesScreen extends StatelessWidget {
                 plantName: plantName(zone.plantId),
                 summary: provider.summaryOf(zone.id),
                 deleting: provider.isDeleting(zone.id),
+                advice: context.watch<DashboardProvider>().zoneOverview(zone.id)?.advice,
                 onOpen: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(builder: (_) => ZoneDetailScreen(zoneId: zone.id)),
                 ),

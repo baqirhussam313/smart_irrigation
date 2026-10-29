@@ -6,9 +6,11 @@ import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/glow_card.dart';
+import '../widgets/irrigation_advice_card.dart';
 import '../widgets/moisture_gauge.dart';
 import '../widgets/notifications_sheet.dart';
 import '../widgets/npk_badge.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/zone_card.dart' show formatLiters;
 import '../widgets/zone_controls.dart';
 import 'add_zone_screen.dart';
@@ -112,6 +114,8 @@ class ZoneDetailScreen extends StatelessWidget {
                   ],
                 ),
               ),
+              const SectionTitle('وقت الري المناسب', icon: Icons.schedule_rounded),
+              GlowCard(child: IrrigationAdviceCard(advice: overview.advice)),
               const SectionTitle('التحكم', icon: Icons.tune_rounded),
               GlowCard(child: ZoneControls(overview: overview)),
               const SectionTitle('إحصائيات آخر 7 أيام', icon: Icons.bar_chart_rounded),
@@ -134,6 +138,33 @@ class ZoneDetailScreen extends StatelessWidget {
                         ),
                       ),
                   ],
+                ),
+              ),
+              GlowCard(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: SwitchListTile(
+                  key: const ValueKey('zone-notifications'),
+                  contentPadding: EdgeInsets.zero,
+                  value: zone.notificationsEnabled,
+                  secondary: Icon(
+                    zone.notificationsEnabled ? Icons.notifications_active_rounded : Icons.notifications_off_rounded,
+                    color: zone.notificationsEnabled ? AppColors.accent : AppColors.textSecondary,
+                  ),
+                  title: const Text('إشعارات هذه المجموعة'),
+                  subtitle: Text(
+                    'تظهر باسم "${zone.name}" فقط ولا تختلط بإشعارات مجموعة أخرى.',
+                    style: muted,
+                  ),
+                  onChanged: (v) async {
+                    final result = await context.read<ZonesProvider>().setNotifications(zone.id, v);
+                    if (!context.mounted) return;
+                    AppSnackbar.result(
+                      context,
+                      result,
+                      onSuccess: (_) => v ? 'تم تفعيل إشعارات "${zone.name}".' : 'تم إيقاف إشعارات "${zone.name}".',
+                    );
+                    if (result.isSuccess) context.read<DashboardProvider>().refresh(silent: true);
+                  },
                 ),
               ),
               SectionTitle(

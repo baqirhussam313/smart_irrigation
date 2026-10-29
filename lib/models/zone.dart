@@ -1,4 +1,5 @@
 import '../core/json.dart';
+import 'irrigation_advice.dart';
 
 enum IrrigationType {
   drip('drip', 'تنقيط'),
@@ -25,6 +26,8 @@ class Zone {
     required this.areaM2,
     required this.irrigationType,
     required this.autoMode,
+    this.location,
+    this.notificationsEnabled = true,
   });
 
   final int id;
@@ -36,10 +39,16 @@ class Zone {
   final IrrigationType irrigationType;
   final bool autoMode;
 
+  /// The zone's own location, or null when it uses the global one.
+  final ZoneLocation? location;
+
+  /// Whether this zone's alerts raise notifications. Alerts of one zone never notify under another zone.
+  final bool notificationsEnabled;
+
   int get sensorCount => sensorIds.length;
   int get pumpCount => pumpIds.length;
 
-  Zone copyWith({bool? autoMode}) => Zone(
+  Zone copyWith({bool? autoMode, bool? notificationsEnabled}) => Zone(
         id: id,
         name: name,
         plantId: plantId,
@@ -48,6 +57,8 @@ class Zone {
         areaM2: areaM2,
         irrigationType: irrigationType,
         autoMode: autoMode ?? this.autoMode,
+        location: location,
+        notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       );
 
   factory Zone.fromJson(Map<String, dynamic> json) => Zone(
@@ -59,6 +70,14 @@ class Zone {
         areaM2: asDouble(json['area_m2']),
         irrigationType: IrrigationType.fromApi(asString(json['irrigation_type'])),
         autoMode: asBool(json['auto_mode']),
+        location: json['latitude'] is num && json['longitude'] is num
+            ? ZoneLocation(
+                latitude: asDouble(json['latitude']),
+                longitude: asDouble(json['longitude']),
+                name: json['location_name'] is String ? json['location_name'] as String : null,
+              )
+            : null,
+        notificationsEnabled: asBool(json['notifications_enabled'], true),
       );
 }
 

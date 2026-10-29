@@ -27,6 +27,7 @@ from config import Settings
 from db import Database
 from mock_device import MockDevice
 from models import (
+    LocationUpdate,
     PlantCreate,
     PlantUpdate,
     PumpCreate,
@@ -100,6 +101,7 @@ class SystemController:
         with self.lock, self.db.transaction():
             self._bootstrap()
             self.weather_sync = self.store.meta_get("weather_sync", "1") == "1"
+            self._load_location()
             self._load_pumps()
             if self.mock:
                 self._step_simulations(self._last_tick, 0.0, rules.SafetyUpdate())
@@ -551,6 +553,82 @@ class SystemController:
         self.store.prune_readings(now - timedelta(days=READING_RETENTION_DAYS))
         self.store.prune_history(now - timedelta(days=HISTORY_RETENTION_DAYS))
 
+    # ------------------------------------------------------------ location and irrigation timing
+
+    def _load_location(self) -> None:
+        lat, lon = self.store.meta_get("location_lat"), self.store.meta_get("location_lon")
+        if lat is not None and lon is not None:
+            self.weather.location = (float(lat), float(lon))
+
+    def get_location(self) -> dict:
+        with self.lock:
+            lat, lon = self.weather.location
+            return {
+                "latitude": lat,
+                "longitude": lon,
+                "name": self.store.meta_get("location_name") or None,
+                "is_default": self.store.meta_get("location_lat") is None,
+            }
+
+    def set_location(self, data: LocationUpdate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            self.store.meta_set("location_lat", repr(float(data.latitude)))
+            self.store.meta_set("location_lon", repr(float(data.longitude)))
+            self.store.meta_set("location_name", data.name or "")
+            self.weather.location = (float(data.latitude), float(data.longitude))
+            self.audit.log(actor, "set_location", "ok", ip=ip, params={"latitude": data.latitude, "longitude": data.longitude})
+            return self.get_location()
+
+    def zone_location(self, zone: dict) -> tuple[float, float]:
+        if zone.get("latitude") is not None and zone.get("longitude") is not None:
+            return float(zone["latitude"]), float(zone["longitude"])
+        return self.weather.location
+
+    def weather_locations(self) -> list[tuple[float, float]]:
+        """The global location plus every distinct zone override: the places whose forecast is worth keeping fresh."""
+        with self.lock:
+            places = [self.weather.location]
+            for zone in self.store.list_zones():
+                place = self.zone_location(zone)
+                if place not in places:
+                    places.append(place)
+            return places
+
+    def _advice_for(self, zone: dict, now: datetime) -> rules.IrrigationAdvice:
+        lat, lon = self.zone_location(zone)
+        plant = self._plant_profile(zone["plant_id"])
+        reading = self.zone_reading(zone["id"], now, fresh_only=True)
+        weather = self.weather.snapshot((lat, lon)) if self.weather_sync else None
+        return rules.irrigation_advice(
+            {
+                "latitude": lat,
+                "longitude": lon,
+                "irrigation_type": zone["irrigation_type"],
+                "moisture": reading["moisture"] if reading else None,
+                "moisture_min": plant.moisture_min if plant else None,
+                "soil_temperature": reading.get("soil_temperature") if reading else None,
+            },
+            now,
+            weather,
+        )
+
+    def irrigation_advice(self, zone_id: int) -> dict:
+        with self.lock:
+            zone = self.require_zone(zone_id)
+            now = self.clock()
+            advice = self._advice_for(zone, now)
+            lat, lon = self.zone_location(zone)
+            available = bool(self.weather_sync and self.weather.snapshot((lat, lon)).get("forecast"))
+            if not self.weather_sync:
+                message = "مزامنة الطقس متوقفة، التوقيت تقديري من موقع الشمس."
+            elif not available:
+                message = "الطقس غير متاح، التوقيت تقديري من موقع الشمس."
+            else:
+                message = None
+            view = advice.as_dict()
+            view.update(zone_id=zone["id"], weather_available=available, weather_message_ar=message, generated_at=now)
+            return view
+
     # ------------------------------------------------------------ AI decisions (one per zone)
 
     def _ai(self, zone_id: int) -> dict:
@@ -566,7 +644,8 @@ class SystemController:
         return state
 
     def _set_ai(
-        self, zone_id: int, code: str, text: str, now: datetime, water: bool | None = None, fertilizer: bool | None = None
+        self, zone_id: int, code: str, text: str, now: datetime, water: bool | None = None, fertilizer: bool | None = None,
+        timing_code: str | None = None,
     ) -> None:
         state = self._ai(zone_id)
         # Keep an action message visible for a while instead of replacing it with a passive status.
@@ -583,7 +662,10 @@ class SystemController:
         state.update(code=code, text=text, at=now)
         logged_at = state["logged_at"]
         if code_changed or logged_at is None or (now - logged_at).total_seconds() >= DECISION_LOG_INTERVAL_SECONDS:
-            self.store.insert_decision(zone_id, now, code, text, water, fertilizer)
+            if timing_code is None:
+                zone = self.store.get_zone(zone_id)
+                timing_code = self._advice_for(zone, now).reason_code if zone else None
+            self.store.insert_decision(zone_id, now, code, text, water, fertilizer, timing_code)
             state["logged_at"] = now
 
     def _run_ai(self, zone: dict, now: datetime) -> None:
@@ -595,12 +677,14 @@ class SystemController:
         reading = self.zone_reading(zone_id, now, fresh_only=True)
         any_reading = reading or self.zone_reading(zone_id, now)
         reservoir = any_reading["reservoir_level"] if any_reading else None
-        weather = self.weather.snapshot() if self.weather_sync else None
+        weather = self.weather.snapshot(self.zone_location(zone)) if self.weather_sync else None
         pumps = {kind: self.store.list_pumps(zone_id=zone_id, kind=kind) for kind in rules.PUMPS}
         running = {kind: any(self.safety.is_running(p["id"]) for p in ps) for kind, ps in pumps.items()}
         decision = rules.decide_irrigation(
             reading, plant, weather, running["water"], running["fertilizer"], reading is not None
         )
+        advice = self._advice_for(zone, now)
+        decision = self._apply_timing(decision, advice, running)
         text, code = decision.text_ar, decision.code
         devices = {d["id"]: d for d in self.store.list_devices()}
 
@@ -620,7 +704,10 @@ class SystemController:
                         self._start_pump(pump, now, "ai")
                         self.audit.log(
                             "ai", "pump_start", "ok",
-                            params={"pump": kind, "pump_id": pump["id"], "zone_id": zone_id, "reason": decision.code},
+                            params={
+                                "pump": kind, "pump_id": pump["id"], "zone_id": zone_id, "reason": decision.code,
+                                "timing": advice.reason_code,
+                            },
                         )
                         started = True
                     elif refusal is None:
@@ -637,7 +724,35 @@ class SystemController:
                         )
         if not self.weather_sync and code in ("irrigation_started", "moisture_ok"):
             text = f"{text} (مزامنة الطقس متوقفة)"
-        self._set_ai(zone_id, code, text, now, decision.water, decision.fertilizer)
+        self._set_ai(zone_id, code, text, now, decision.water, decision.fertilizer, advice.reason_code)
+
+    @staticmethod
+    def _apply_timing(
+        decision: rules.IrrigationDecision, advice: rules.IrrigationAdvice, running: dict[str, bool]
+    ) -> rules.IrrigationDecision:
+        """Hold back a start the timing rules do not allow. Frost is never overridden; critical dryness can override the rest."""
+        if advice.frost_blocked:
+            if running["water"] or running["fertilizer"]:
+                return rules.IrrigationDecision(
+                    False if running["water"] else None, False if running["fertilizer"] else None,
+                    "frost_block", f"تم إيقاف الري: {advice.reason_ar}",
+                )
+            if decision.water is True or decision.fertilizer is True:
+                return rules.IrrigationDecision(None, None, "frost_block", f"تم منع الري: {advice.reason_ar}")
+            return decision
+        if advice.allowed_now:
+            return decision
+        code = {"rain_postponed": "rain_postponed", "wind_postponed": "wind_postponed"}.get(advice.reason_code, "timing_postponed")
+        if decision.water is True:
+            if advice.critical_override:
+                return rules.IrrigationDecision(
+                    True, decision.fertilizer, decision.code,
+                    f"{decision.text_ar} الرطوبة حرجة فتم تجاوز وقت الري المفضل.",
+                )
+            return rules.IrrigationDecision(None, False, code, f"تم تأجيل الري: {advice.reason_ar}")
+        if decision.fertilizer is True:
+            return rules.IrrigationDecision(None, None, "fertilizer_postponed", f"تم تأجيل التسميد: {advice.reason_ar}")
+        return decision
 
     # ------------------------------------------------------------ control commands
 
@@ -1165,6 +1280,10 @@ class SystemController:
             "baseline_daily_liters": zone["baseline_daily_liters"],
             "auto_mode": zone["auto_mode"],
             "created_at": parse_dt(zone["created_at"]),
+            "latitude": zone["latitude"],
+            "longitude": zone["longitude"],
+            "location_name": zone["location_name"],
+            "notifications_enabled": zone["notifications_enabled"],
         }
 
     def list_zones(self) -> list[dict]:
@@ -1212,6 +1331,9 @@ class SystemController:
                     "name": data.name, "plant_id": plant_id, "area_m2": data.area_m2,
                     "irrigation_type": data.irrigation_type, "irrigation_efficiency": efficiency,
                     "baseline_daily_liters": data.baseline_daily_liters,
+                    "latitude": data.latitude, "longitude": data.longitude,
+                    "location_name": data.location_name if data.latitude is not None else None,
+                    "notifications_enabled": data.notifications_enabled,
                 },
                 self.clock(),
             )
@@ -1248,6 +1370,14 @@ class SystemController:
                     changes["irrigation_efficiency"] = IRRIGATION_EFFICIENCY_DEFAULTS[data.irrigation_type]
             if "irrigation_efficiency" in fields and data.irrigation_efficiency is not None:
                 changes["irrigation_efficiency"] = data.irrigation_efficiency
+            if "latitude" in fields:  # validated together with longitude; null removes the override
+                changes["latitude"], changes["longitude"] = data.latitude, data.longitude
+                if data.latitude is None:
+                    changes["location_name"] = None
+            if "location_name" in fields and changes.get("latitude", zone["latitude"]) is not None:
+                changes["location_name"] = data.location_name
+            if "notifications_enabled" in fields and data.notifications_enabled is not None:
+                changes["notifications_enabled"] = data.notifications_enabled
             sensor_ids = data.sensor_ids if "sensor_ids" in fields else None
             pump_ids = data.pump_ids if "pump_ids" in fields else None
             self._check_assignable(sensor_ids or [], pump_ids or [], zone_id)
@@ -1404,6 +1534,7 @@ class SystemController:
                     "status": self.status(zone["id"], range_),
                     "reading": self.zone_reading(zone["id"], now),
                     "summary": by_zone[zone["id"]],
+                    "advice": self.irrigation_advice(zone["id"]),
                 }
                 for zone in self.store.list_zones()
             ]
@@ -1426,7 +1557,7 @@ class SystemController:
         with self.lock:
             zone = self.require_zone(zone_id)
             plant = self.store.get_plant(zone["plant_id"]) if zone["plant_id"] else None
-            et0 = self.weather.snapshot().get("et0_mm")
+            et0 = self.weather.snapshot(self.zone_location(zone)).get("et0_mm")
             result = compute_water_need(
                 zone["area_m2"], et0, plant["kc"] if plant else None, zone["irrigation_efficiency"],
                 has_plant=plant is not None,
@@ -1450,7 +1581,7 @@ class SystemController:
         with self.lock:
             zone = self.require_zone(zone_id)
             now = self.clock()
-            data = self.weather.snapshot()
+            data = self.weather.snapshot(self.zone_location(zone))
             online = any(self._device_online(d, now) for d in self._zone_devices(zone["id"]))
             if not self.weather_sync:
                 text = "مزامنة الطقس متوقفة، قرارات الري لا تعتمد على الطقس حالياً."

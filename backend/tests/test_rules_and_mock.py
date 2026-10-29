@@ -137,7 +137,7 @@ def test_weather_cache_and_fallback(tmp_path):
     calls = {"n": 0}
     clock = FakeClock()
 
-    async def fetcher():
+    async def fetcher(lat, lon):
         calls["n"] += 1
         if calls["n"] == 3:
             raise ValueError("boom")

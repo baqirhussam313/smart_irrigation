@@ -7,6 +7,7 @@ import '../models/overview.dart';
 import '../providers/dashboard_provider.dart';
 import 'app_snackbar.dart';
 import 'confirm_dialog.dart';
+import 'irrigation_advice_card.dart';
 import 'pump_switch_tile.dart';
 
 /// One zone's own controls: its AI auto toggle, one switch per pump and its emergency stop.
@@ -125,6 +126,7 @@ class ZoneControls extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
+        if (!auto && pumps.isNotEmpty) ManualTimingWarning(advice: overview.advice),
         if (pumps.isEmpty)
           Text(
             'لا توجد مضخات في هذه المجموعة.',

@@ -6,6 +6,7 @@ import '../core/json.dart';
 import '../core/result.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
+import '../models/irrigation_advice.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -37,6 +38,13 @@ abstract interface class IrrigationApi {
   Future<Result<WeeklyStats>> getStats(StatsRange range, {int? zoneId});
   Future<Result<WeatherInfo>> getWeather();
   Future<Result<CommandResult>> setWeatherSync(bool enabled);
+
+  /// The global location used for weather and irrigation timing (Baghdad until the user sets one).
+  Future<Result<AppLocation>> getLocation();
+  Future<Result<AppLocation>> setLocation({required double latitude, required double longitude, String? name});
+
+  /// When to irrigate this zone, and why. The overview carries the same advice for every zone.
+  Future<Result<IrrigationAdvice>> getIrrigationAdvice(int zoneId);
   Future<Result<List<Alert>>> getAlerts();
   Future<Result<CommandResult>> acknowledgeAlert(String alertId);
   Future<Result<ScanResult>> scanLeaf(
@@ -57,6 +65,8 @@ abstract interface class IrrigationApi {
     String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
+    ZoneLocation? location,
+    bool notificationsEnabled = true,
   });
 
   /// Edits a zone. [sensorIds] and [pumpIds] replace the zone's hardware; null leaves it as it is.
@@ -68,6 +78,9 @@ abstract interface class IrrigationApi {
     String? plantId,
     List<int>? sensorIds,
     List<int>? pumpIds,
+    ZoneLocation? location,
+    bool clearLocation = false,
+    bool? notificationsEnabled,
   });
 
   /// Deletes the zone. The backend stops the zone's pumps first.
@@ -215,6 +228,22 @@ class ApiService implements IrrigationApi {
       );
 
   @override
+  Future<Result<AppLocation>> getLocation() async => _parse(await _http.get('/api/settings/location'), AppLocation.fromJson);
+
+  @override
+  Future<Result<AppLocation>> setLocation({required double latitude, required double longitude, String? name}) async =>
+      _parse(
+        await _http.put('/api/settings/location', body: {'latitude': latitude, 'longitude': longitude, 'name': ?name}),
+        AppLocation.fromJson,
+      );
+
+  @override
+  Future<Result<IrrigationAdvice>> getIrrigationAdvice(int zoneId) async => _parse(
+        await _http.get('/api/zones/$zoneId/irrigation-advice'),
+        (json) => IrrigationAdvice.fromJson(json, zoneId: zoneId),
+      );
+
+  @override
   Future<Result<List<Alert>>> getAlerts() async =>
       _parseList(await _http.get('/api/alerts'), Alert.fromJson);
 
@@ -273,6 +302,8 @@ class ApiService implements IrrigationApi {
     String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
+    ZoneLocation? location,
+    bool notificationsEnabled = true,
   }) async =>
       _parse(
         await _http.post('/api/zones', body: {
@@ -282,6 +313,12 @@ class ApiService implements IrrigationApi {
           'plant_id': ?plantId,
           'sensor_ids': sensorIds,
           'pump_ids': pumpIds,
+          if (location != null) ...{
+            'latitude': location.latitude,
+            'longitude': location.longitude,
+            'location_name': ?location.name,
+          },
+          if (!notificationsEnabled) 'notifications_enabled': false,
         }),
         Zone.fromJson,
       );
@@ -295,6 +332,9 @@ class ApiService implements IrrigationApi {
     String? plantId,
     List<int>? sensorIds,
     List<int>? pumpIds,
+    ZoneLocation? location,
+    bool clearLocation = false,
+    bool? notificationsEnabled,
   }) async =>
       _parse(
         await _http.patch('/api/zones/$zoneId', body: {
@@ -304,6 +344,15 @@ class ApiService implements IrrigationApi {
           'plant_id': ?plantId,
           'sensor_ids': ?sensorIds,
           'pump_ids': ?pumpIds,
+          if (location != null) ...{
+            'latitude': location.latitude,
+            'longitude': location.longitude,
+            'location_name': ?location.name,
+          } else if (clearLocation) ...{
+            'latitude': null,
+            'longitude': null,
+          },
+          'notifications_enabled': ?notificationsEnabled,
         }),
         Zone.fromJson,
       );

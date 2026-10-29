@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../core/validators.dart';
+import '../models/irrigation_advice.dart';
 import '../models/plant.dart';
 import '../models/zone.dart';
 import '../providers/devices_provider.dart';
@@ -28,6 +29,10 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _area;
+  late final TextEditingController _lat;
+  late final TextEditingController _lon;
+  late bool _ownLocation;
+  late bool _notifications;
   late IrrigationType _type;
   String? _plantId;
   late final Set<int> _sensors;
@@ -43,6 +48,10 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
     _name = TextEditingController(text: zone?.name ?? '');
     _area = TextEditingController(text: zone == null ? '0' : formatNumber(zone.areaM2));
     _type = zone?.irrigationType ?? IrrigationType.drip;
+    _ownLocation = zone?.location != null;
+    _lat = TextEditingController(text: zone?.location?.latitude.toString() ?? '');
+    _lon = TextEditingController(text: zone?.location?.longitude.toString() ?? '');
+    _notifications = zone?.notificationsEnabled ?? true;
     _plantId = zone?.plantId;
     _sensors = {...?zone?.sensorIds};
     _pumps = {...?zone?.pumpIds};
@@ -57,6 +66,8 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
   void dispose() {
     _name.dispose();
     _area.dispose();
+    _lat.dispose();
+    _lon.dispose();
     super.dispose();
   }
 
@@ -72,6 +83,9 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
     setState(() => _saving = true);
     final zones = context.read<ZonesProvider>();
     final area = parseNumber(_area.text)!;
+    final location = _ownLocation
+        ? ZoneLocation(latitude: parseNumber(_lat.text)!, longitude: parseNumber(_lon.text)!)
+        : null;
     final result = _editing
         ? await zones.update(
             widget.zone!.id,
@@ -81,6 +95,9 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
             plantId: _plantId,
             sensorIds: _sensors.toList(),
             pumpIds: _pumps.toList(),
+            location: location,
+            clearLocation: !_ownLocation && widget.zone!.location != null,
+            notificationsEnabled: _notifications,
           )
         : await zones.create(
             name: _name.text.trim(),
@@ -89,6 +106,8 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
             plantId: _plantId,
             sensorIds: _sensors.toList(),
             pumpIds: _pumps.toList(),
+            location: location,
+            notificationsEnabled: _notifications,
           );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -164,6 +183,39 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
                   for (final t in IrrigationType.values) DropdownMenuItem(value: t, child: Text(t.labelAr)),
                 ],
                 onChanged: (v) => setState(() => _type = v ?? _type),
+              ),
+              SwitchListTile(
+                key: const ValueKey('zone-own-location'),
+                contentPadding: EdgeInsets.zero,
+                value: _ownLocation,
+                onChanged: (v) => setState(() => _ownLocation = v),
+                title: const Text('موقع خاص بهذه المجموعة'),
+                subtitle: const Text('اتركه متوقفاً لاستخدام الموقع العام من الإعدادات.'),
+              ),
+              if (_ownLocation) ...[
+                TextFormField(
+                  key: const ValueKey('zone-lat'),
+                  controller: _lat,
+                  textDirection: TextDirection.ltr,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                  decoration: const InputDecoration(labelText: 'خط العرض'),
+                  validator: (v) => validateRange(v, label: 'خط العرض', min: -90, max: 90),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  key: const ValueKey('zone-lon'),
+                  controller: _lon,
+                  textDirection: TextDirection.ltr,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                  decoration: const InputDecoration(labelText: 'خط الطول'),
+                  validator: (v) => validateRange(v, label: 'خط الطول', min: -180, max: 180),
+                ),
+              ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _notifications,
+                onChanged: (v) => setState(() => _notifications = v),
+                title: const Text('إشعارات هذه المجموعة'),
               ),
               const SectionTitle('الحساسات', icon: Icons.sensors_rounded),
               if (sensors.isEmpty) _EmptyHint('لا توجد حساسات حرة.', onManage: _manageDevices),

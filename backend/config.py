@@ -25,6 +25,32 @@ ANOMALY_SCENARIOS = (
     "random",
 )
 
+# ---------------------------------------------------------------- irrigation timing heuristics
+# Every value below is a HEURISTIC chosen from common irrigation guidance (early-morning watering in hot
+# weather, no watering when frozen, no watering into rain or strong wind). None of them has been validated
+# for a specific crop or climate: check them against FAO irrigation papers and local extension guidance
+# before relying on them. Temperatures are degrees C, wind is km/h (Open-Meteo's default unit).
+FROST_AIR_TEMP_C = 2.0  # forecast air temperature at or below this blocks irrigation
+FROST_SOIL_TEMP_C = 2.0  # soil temperature at or below this blocks irrigation
+FROST_LOOKAHEAD_HOURS = 6
+RAIN_BLOCK_PROBABILITY = 60  # percent, within the lookahead below
+RAIN_LOOKAHEAD_HOURS = 6
+WIND_BLOCK_KMH = 16.0  # sprinkler zones only (about 10 mph); drip zones ignore wind
+WIND_LOOKAHEAD_HOURS = 2
+HOT_DAY_MAX_C = 30.0  # daily maximum at or above this: hot-day window
+COOL_DAY_MAX_C = 15.0  # daily maximum below this: cool-day window
+HOT_WINDOW_HOURS_BEFORE_SUNRISE = 2.0
+HOT_WINDOW_HOURS_AFTER_SUNRISE = 1.0
+HOT_EVENING_HOURS_AFTER_SUNSET = 2.0  # evening fallback, only when moisture is below the plant minimum
+MILD_WINDOW_HOURS_BEFORE_SUNRISE = 1.0
+MILD_WINDOW_HOURS_AFTER_SUNRISE = 3.0
+COOL_WINDOW_START_HOUR = 10  # local time
+COOL_WINDOW_END_HOUR = 14
+CRITICAL_MOISTURE_MARGIN = 10.0  # points below the plant minimum that override the window (never frost)
+DEFAULT_ESTIMATED_MAX_C = 25.0  # assumed daily maximum when no weather exists at all (mild window)
+WEATHER_RETRY_SECONDS = 60  # after a failed fetch, wait this long before asking the provider again
+WEATHER_LOG_INTERVAL_SECONDS = 60  # a weather failure is logged at most this often
+
 _PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "your-api-key", "your-device-token"}
 MIN_SECRET_LENGTH = 24
 

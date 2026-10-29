@@ -7,6 +7,7 @@ import '../core/result.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
 import '../models/device_status.dart';
+import '../models/irrigation_advice.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -16,6 +17,7 @@ import '../models/weather_info.dart';
 import '../models/weekly_stats.dart';
 import '../models/zone.dart';
 import 'api_service.dart';
+import 'irrigation_timing.dart';
 
 /// Pump limits — identical to backend/rules.py so mock mode behaves like the real system.
 class MockPumpSpec {
@@ -34,7 +36,6 @@ const Map<PumpType, MockPumpSpec> mockPumpSpecs = {
 
 const double _baselineDailyLiters = 240;
 const double _reservoirMinLevel = 15;
-const double _rainPostpone = 60;
 const int _weekDays = 7; // the totals of cards, status and statistics always cover the last 7 days
 const List<double> _npkGramsPerLiter = [20, 10, 15];
 const List<String> _weekdaysAr = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
@@ -106,6 +107,8 @@ class _MZone {
   double areaM2 = 0;
   IrrigationType irrigationType = IrrigationType.drip;
   bool auto = false;
+  ZoneLocation? location;
+  bool notifications = true;
 
   // This zone's own simulated soil and tank.
   double moisture = 52;
@@ -135,6 +138,7 @@ class MockApiService implements IrrigationApi {
   })  : _clock = clock ?? DateTime.now,
         _rng = random ?? Random(7) {
     _lastTick = _clock();
+    _setSimulatedTime(_clock(), 5);
     _seed();
   }
 
@@ -145,6 +149,13 @@ class MockApiService implements IrrigationApi {
   late DateTime _lastTick;
   DateTime? _rebootUntil;
   bool _weatherSync = true;
+
+  // The simulated place, weather and wall clock that the irrigation timing rules run on. It starts at
+  // 05:00 on a mild day in Baghdad (inside the preferred window) and moves with the mock clock.
+  AppLocation _location = const AppLocation(latitude: 33.3152, longitude: 44.3661, isDefault: true);
+  MockWeather _weather = MockWeather.mild;
+  late DateTime _simBase;
+  late DateTime _simSetAt;
 
   final Map<String, _MDevice> _devices = {};
   final Map<int, _MSensor> _sensors = {};
@@ -200,6 +211,66 @@ class MockApiService implements IrrigationApi {
 
   @override
   bool get isMock => true;
+
+  // ---------------------------------------------------------------- simulated environment (mock only)
+
+  /// Sets the simulated local time of the current location to [hour]:00 on the calendar day of [day].
+  void _setSimulatedTime(DateTime day, int hour) {
+    _simBase = DateTime.utc(day.year, day.month, day.day, hour).subtract(estimatedOffset(_location.longitude));
+    _simSetAt = _clock();
+  }
+
+  /// The simulated instant (UTC) the timing rules judge.
+  DateTime _simNow() => _simBase.add(_clock().difference(_simSetAt));
+
+  /// Demo switch: a weather scenario, with the place and season that fit it.
+  void setWeatherScenario(MockWeather scenario) {
+    final hour = _simNow().add(estimatedOffset(_location.longitude)).hour;
+    _weather = scenario;
+    switch (scenario) {
+      case MockWeather.hotSummer:
+        _location = const AppLocation(latitude: 33.3152, longitude: 44.3661, name: 'بغداد');
+        _setSimulatedTime(DateTime(2026, 7, 15), hour);
+      case MockWeather.freezingWinter:
+        _location = const AppLocation(latitude: 55.7558, longitude: 37.6173, name: 'موسكو');
+        _setSimulatedTime(DateTime(2026, 1, 15), hour);
+      case MockWeather.coolDay:
+        _location = const AppLocation(latitude: 33.3152, longitude: 44.3661, name: 'بغداد');
+        _setSimulatedTime(DateTime(2026, 12, 15), hour);
+      case MockWeather.mild || MockWeather.rain || MockWeather.windy:
+        _location = const AppLocation(latitude: 33.3152, longitude: 44.3661, name: 'بغداد');
+        _setSimulatedTime(DateTime(2026, 5, 10), hour);
+    }
+  }
+
+  MockWeather get weatherScenario => _weather;
+
+  /// Demo switch: moves the simulated wall clock to [hour]:00 of the same day.
+  void setSimulatedHour(int hour) {
+    final local = _simNow().add(estimatedOffset(_location.longitude));
+    _setSimulatedTime(local, hour);
+  }
+
+  int get simulatedHour => _simNow().add(estimatedOffset(_location.longitude)).hour;
+
+  IrrigationAdvice _adviceOf(_MZone z) {
+    final place = z.location;
+    final latitude = place?.latitude ?? _location.latitude;
+    final longitude = place?.longitude ?? _location.longitude;
+    final plant = _plantById(z.plantId);
+    return computeIrrigationAdvice(
+      zoneId: z.id,
+      latitude: latitude,
+      longitude: longitude,
+      irrigationType: z.irrigationType,
+      now: _simNow(),
+      weather: _weatherSync ? _weather : null,
+      moisture: _sensorsOf(z.id).isEmpty ? null : z.moisture,
+      moistureMin: plant?.moistureMin,
+      sensorSoilC: _sensorsOf(z.id).isEmpty ? null : z.soilTemp,
+      weatherMessage: _weatherSync ? null : 'مزامنة الطقس متوقفة، التوقيت تقديري من موقع الشمس.',
+    );
+  }
 
   // ---------------------------------------------------------------- seed
 
@@ -290,6 +361,8 @@ class MockApiService implements IrrigationApi {
         areaM2: z.areaM2,
         irrigationType: z.irrigationType,
         autoMode: z.auto,
+        location: z.location,
+        notificationsEnabled: z.notifications,
       );
 
   // ---------------------------------------------------------------- simulation
@@ -448,11 +521,20 @@ class MockApiService implements IrrigationApi {
       _setAi(z, 'device_offline', 'الجهاز غير متصل، تم إيقاف الري التلقائي مؤقتاً.', now);
       return;
     }
-    final weather = _weatherSync ? _mockWeatherData() : null;
-    final rain = weather?.rainProbability;
+    final advice = _adviceOf(z);
     final waterPumps = _pumpsOf(z.id, PumpType.water);
     final fertPumps = _pumpsOf(z.id, PumpType.fertilizer);
 
+    if (advice.frostBlocked) {
+      final running = [...waterPumps, ...fertPumps].where((p) => p.rt.running).toList();
+      for (final p in running) {
+        _stopPump(p, now, 'ai_frost_block');
+      }
+      if (running.isNotEmpty) {
+        _setAi(z, 'frost_block', 'تم إيقاف الري: ${advice.reasonAr}', now);
+        return;
+      }
+    }
     if (waterPumps.any((p) => p.rt.running)) {
       if (z.moisture >= plant.moistureTarget) {
         for (final p in waterPumps) {
@@ -466,13 +548,22 @@ class MockApiService implements IrrigationApi {
       return;
     }
     if (z.moisture < plant.moistureMin) {
-      final critical = z.moisture < plant.moistureMin - 10;
-      if (rain != null && rain >= _rainPostpone && !critical) {
-        _setAi(z, 'rain_postponed', 'تم تأجيل الري بسبب احتمال مطر $rain%.', now);
+      if (advice.frostBlocked) {
+        _setAi(z, 'frost_block', 'تم منع الري: ${advice.reasonAr}', now);
         return;
       }
+      if (!advice.allowedNow && !advice.criticalOverride) {
+        final code = switch (advice.reasonCode) {
+          'rain_postponed' => 'rain_postponed',
+          'wind_postponed' => 'wind_postponed',
+          _ => 'timing_postponed',
+        };
+        _setAi(z, code, 'تم تأجيل الري: ${advice.reasonAr}', now);
+        return;
+      }
+      final override = !advice.allowedNow ? ' الرطوبة حرجة فتم تجاوز وقت الري المفضل.' : '';
       final text =
-          'رطوبة التربة ${z.moisture.round()}% أقل من الحد الأدنى ${plant.moistureMin.round()}%، تم بدء الري.';
+          'رطوبة التربة ${z.moisture.round()}% أقل من الحد الأدنى ${plant.moistureMin.round()}%، تم بدء الري.$override';
       if (waterPumps.isEmpty) {
         _setAi(z, 'irrigation_started_no_pump', '$text (لا توجد ${PumpType.water.labelAr} في هذه المجموعة)', now);
         return;
@@ -489,8 +580,8 @@ class MockApiService implements IrrigationApi {
     ];
     if (deficits.isNotEmpty && !fertPumps.any((p) => p.rt.running)) {
       final names = deficits.join('، ');
-      if (rain != null && rain >= _rainPostpone) {
-        _setAi(z, 'fertilizer_postponed', 'نقص في $names، تم تأجيل التسميد بسبب احتمال مطر $rain%.', now);
+      if (!advice.allowedNow) {
+        _setAi(z, 'fertilizer_postponed', 'نقص في $names، تم تأجيل التسميد: ${advice.reasonAr}', now);
         return;
       }
       if (fertPumps.isEmpty) {
@@ -837,12 +928,12 @@ class MockApiService implements IrrigationApi {
 
   WeatherInfo _mockWeatherData() => WeatherInfo(
         available: true,
-        temperature: 31,
+        temperature: _weather.tempAt(simulatedHour).roundToDouble(),
         humidity: 28,
-        windSpeed: 9.5,
+        windSpeed: _weather.wind,
         weatherCode: 1,
-        conditionAr: 'صافٍ غالباً',
-        rainProbability: 10,
+        conditionAr: _weather.labelAr,
+        rainProbability: _weather.rainPct,
         source: 'mock',
         stale: false,
         fetchedAt: _clock(),
@@ -876,7 +967,13 @@ class MockApiService implements IrrigationApi {
   Future<Result<Overview>> getOverview() => _respond(() {
         final zones = [
           for (final z in _zones.values)
-            ZoneOverview(zone: _zoneModel(z), status: _status(z), reading: _reading(z), summary: _summaryOf(z)),
+            ZoneOverview(
+              zone: _zoneModel(z),
+              status: _status(z),
+              reading: _reading(z),
+              summary: _summaryOf(z),
+              advice: _adviceOf(z),
+            ),
         ];
         return Overview(
           status: zones.isEmpty ? null : zones.first.status,
@@ -1047,6 +1144,29 @@ class MockApiService implements IrrigationApi {
     return _respond(() => _command(zone, enabled ? 'تم تفعيل مزامنة الطقس.' : 'تم إيقاف مزامنة الطقس.'));
   }
 
+  @override
+  Future<Result<AppLocation>> getLocation() => _respond(() => _location);
+
+  @override
+  Future<Result<AppLocation>> setLocation({required double latitude, required double longitude, String? name}) {
+    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return _refuse(const AppException(AppErrorType.validation, 'إحداثيات الموقع خارج المدى المسموح.',
+          code: 'validation_error', statusCode: 422));
+    }
+    final hour = simulatedHour;
+    final day = _simNow().add(estimatedOffset(_location.longitude));
+    _location = AppLocation(latitude: latitude, longitude: longitude, name: name);
+    _setSimulatedTime(day, hour);
+    return _respond(() => _location);
+  }
+
+  @override
+  Future<Result<IrrigationAdvice>> getIrrigationAdvice(int zoneId) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _adviceOf(zone));
+  }
+
   List<Alert> _sortedAlerts() => [..._alerts]..sort((a, b) {
       if (a.active != b.active) return a.active ? -1 : 1;
       return b.updatedAt.compareTo(a.updatedAt);
@@ -1196,6 +1316,8 @@ class MockApiService implements IrrigationApi {
     String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
+    ZoneLocation? location,
+    bool notificationsEnabled = true,
   }) {
     if (_zones.values.any((z) => z.name == name)) {
       return _refuse(const AppException(AppErrorType.refused, 'اسم المنطقة مستخدم بالفعل.',
@@ -1208,7 +1330,9 @@ class MockApiService implements IrrigationApi {
     final zone = _MZone(++_zoneSeq, name, _clock())
       ..plantId = plant?.id
       ..areaM2 = areaM2
-      ..irrigationType = irrigationType;
+      ..irrigationType = irrigationType
+      ..location = location
+      ..notifications = notificationsEnabled;
     _zones[zone.id] = zone;
     for (final id in sensorIds) {
       _sensors[id]!.zoneId = zone.id;
@@ -1228,6 +1352,9 @@ class MockApiService implements IrrigationApi {
     String? plantId,
     List<int>? sensorIds,
     List<int>? pumpIds,
+    ZoneLocation? location,
+    bool clearLocation = false,
+    bool? notificationsEnabled,
   }) {
     final zone = _zones[zoneId];
     if (zone == null) return _refuse(_zoneNotFound);
@@ -1245,6 +1372,9 @@ class MockApiService implements IrrigationApi {
     if (areaM2 != null) zone.areaM2 = areaM2;
     if (irrigationType != null) zone.irrigationType = irrigationType;
     if (plant != null) zone.plantId = plant.id;
+    if (location != null) zone.location = location;
+    if (clearLocation) zone.location = null;
+    if (notificationsEnabled != null) zone.notifications = notificationsEnabled;
     if (sensorIds != null) {
       for (final sensor in _sensorsOf(zoneId)) {
         if (!sensorIds.contains(sensor.id)) sensor.zoneId = null;
