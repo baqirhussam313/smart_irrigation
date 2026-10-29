@@ -58,6 +58,7 @@ python setup_env.py           # creates .env with random API_KEY and DEVICE_TOKE
 |---|---|
 | `API_KEY` | Key the app sends in `X-API-Key`. Enter it once in the app's Settings. |
 | `DEVICE_TOKEN` | Generated. Token of the built-in main device only; do not put it on real hardware. Every real device gets its own token from `POST /api/devices` (see "Register your device" below). |
+| `PAIR_RATE_LIMIT` | Per-IP limit on `POST /api/devices/pair` only (default `10/minute`). |
 | `DB_FILE` | SQLite database (default `data/irrigation.db`). Back this file up. |
 | `DEVICE_MODE` | `mock` (simulated sensors) or `real` (readings from the device). |
 | `CORS_ORIGINS` | Allowed browser origins, comma-separated. `*` is refused. |
@@ -66,7 +67,45 @@ python setup_env.py           # creates .env with random API_KEY and DEVICE_TOKE
 
 The server refuses to start with missing, short or equal secrets.
 
-### Register your device
+### Pair a device by a short code (the normal way)
+
+The app never shows or handles a device token. A device gets its token by presenting a six-digit code:
+
+1. In the app: Settings → Device management → **Add device** → type a name. The app shows a 6-digit pairing code with a 10-minute countdown and a copy button. The device appears as **waiting** (في الانتظار).
+2. On the device (ESP32): a first-boot config page (WiFiManager) asks for **Wi-Fi name, Wi-Fi password, server address (for example `http://192.168.1.10:8000`) and the pairing code**.
+3. After joining the Wi-Fi the firmware sends the pairing request below. The device then shows as **connected** in the app. Add its sensors and pumps from the app after that.
+
+Pairing request (no key and no token; the code is the credential):
+
+```http
+POST /api/devices/pair
+Content-Type: application/json
+
+{"code": "482913", "hardware_id": "AA:BB:CC:DD:EE:FF"}
+```
+
+`code` is exactly six digits. `hardware_id` is optional (MAC address or chip id, letters, digits, `_ - : .`, at most 64 characters).
+
+Success (`200`):
+
+```json
+{"device_id": "dev_a1b2c3d4e5f6", "name": "north field", "token": "...43 characters...", "server_time": "2026-05-10T06:00:00Z"}
+```
+
+The firmware must store `token` in flash (NVS) and send it from then on as the `X-Device-Token` header on `POST /api/device/readings` and `GET /api/device/commands`. It is returned **once**; the server keeps only a hash. The token works on `/api/device/*` only.
+
+Errors (JSON `{"error": {"code", "message"}}`):
+
+| Status | `error.code` | Meaning and what the firmware should do |
+|---|---|---|
+| 400 | `invalid_pairing_code` | Wrong, expired (10 minutes), or already used. The message is the same for all three. Ask the user to check the code or request a new one in the app, then retry. |
+| 422 | `validation_error` | The code is not six digits, or `hardware_id` has forbidden characters. |
+| 429 | `pairing_locked` | 5 wrong codes from this IP: locked for 15 minutes (`retry_after_seconds` tells how long). |
+| 429 | `rate_limited` | More than `PAIR_RATE_LIMIT` (default `10/minute`) requests to this endpoint from this IP. Wait the `Retry-After` seconds. |
+
+The code is single-use, expires after 10 minutes, and only hashes of codes and tokens are stored. Codes and tokens are never written to the log. A device that never paired can be given a new code from the app ("رمز اقتران جديد"); the old code stops working.
+
+### Register a device with a ready-made token (advanced)
 
 Each microcontroller has its own token, created through the API with the user key (`API_KEY` from `.env`). Start the server first (below), then:
 

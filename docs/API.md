@@ -241,8 +241,14 @@ Body `{"name": "حقل الشمال", "simulated": false}`. `simulated` is only 
 ```
 A default sensor is created with the device. Store `token` on the device; it cannot be retrieved again.
 
+### `POST /api/devices/pairing-code` (201) · `POST /api/devices/{id}/pairing-code`
+Pair a device by a short code (user key). Body `{"name": "..."}`. Creates a device that **waits** (`paired: false`) and returns the usual device fields plus `code` (six digits, shown once) and `expires_in_seconds` (600). The second form issues a new code for a device that has not paired yet (the old code stops working; `409 device_already_paired` otherwise). A waiting device refuses sensors and pumps (`409 device_not_paired`).
+
+### `POST /api/devices/pair` (no key, no token)
+Body `{"code": "482913", "hardware_id": "AA:BB:CC:DD:EE:FF"}` (`hardware_id` optional). Returns `{"device_id", "name", "token", "server_time"}`; the token is shown once. The code is single use and expires after 10 minutes; 5 wrong codes lock the IP for 15 minutes (`429 pairing_locked`); the endpoint has its own limit (`PAIR_RATE_LIMIT`, default 10/minute; `429 rate_limited`). Only hashes of codes and tokens are stored, and neither is logged. Full device-side description: `docs/README.md`.
+
 ### `GET /api/devices`
-Same fields without `token`.
+Same fields without `token`. `paired` is `false` while a device waits for its code (`pairing_expires_at` then says until when).
 
 ### `PATCH /api/devices/{id}` · `DELETE /api/devices/{id}`
 Rename: `{"name": "..."}`. Delete stops the device's pumps first, then removes its pumps, its sensors (with their readings) and the device; its token stops working. Response `{"ok": true, "message_ar": "...", "pumps_stopped": 1}`. The main device tied to `DEVICE_TOKEN` in `.env` cannot be deleted (`409 device_is_legacy`).

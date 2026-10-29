@@ -137,7 +137,7 @@ def test_a_v1_database_gets_the_sensor_kind_column(tmp_path):
     conn.close()
     db = Database(path)
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 2
+        assert db.query_one("PRAGMA user_version")["user_version"] == 3
         assert db.query_one("SELECT kind FROM sensors")["kind"] == "moisture"
     finally:
         db.close()

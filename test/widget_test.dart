@@ -10,6 +10,8 @@ import 'package:smart_irrigation/services/notification_service.dart';
 import 'package:smart_irrigation/services/service_locator.dart';
 import 'package:smart_irrigation/services/settings_store.dart';
 
+late MockApiService _mock;
+
 Future<SettingsProvider> _boot(WidgetTester tester) async {
   // Tall phone-like surface so the whole list is laid out.
   tester.view.physicalSize = const Size(1080, 6000);
@@ -18,7 +20,7 @@ Future<SettingsProvider> _boot(WidgetTester tester) async {
   final locator = ServiceLocator(
     settingsStore: InMemorySettingsStore(initial: AppSettings.defaults),
     notifications: NoopNotificationService(),
-    apiFactory: (settings, store) => MockApiService(latency: Duration.zero),
+    apiFactory: (settings, store) => _mock = MockApiService(latency: Duration.zero),
   );
   final settings = SettingsProvider(locator);
   await settings.load();
@@ -219,7 +221,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('devices: add a device, see its secret once with a copy button, then add a sensor and a pump', (tester) async {
+  testWidgets('devices: pairing code with a 10-minute countdown and a copy button; waiting, then connected', (tester) async {
     String? copied;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
@@ -233,28 +235,41 @@ void main() {
     await tester.tap(find.text('الإعدادات'));
     await _settle(tester);
     await _tapText(tester, 'إدارة الأجهزة');
-    expect(find.text('الجهاز الرئيسي'), findsOneWidget);
-    expect(find.text('حساس التربة الرئيسي'), findsOneWidget);
 
     await _tapText(tester, 'إضافة جهاز');
     await tester.enterText(find.widgetWithText(TextFormField, 'اسم الجهاز'), 'جهاز المزرعة');
     await tester.tap(find.widgetWithText(FilledButton, 'إضافة'));
     await _settle(tester);
 
-    // the secret is shown with a warning that it cannot be shown again
-    expect(find.textContaining('يظهر مرة واحدة فقط'), findsOneWidget);
-    final secretText = tester.widget<SelectableText>(find.byType(SelectableText)).data!;
-    expect(secretText.length, greaterThanOrEqualTo(32));
+    // a six-digit code, a countdown from 10:00 and a copy button
+    final codeFinder = find.textContaining(RegExp(r'^[0-9]{6}$'));
+    expect(codeFinder, findsOneWidget);
+    final code = tester.widget<Text>(codeFinder).data!;
+    expect(find.textContaining('ينتهي خلال 09:5'), findsOneWidget); // the countdown already ticked during _settle
     await _tapText(tester, 'نسخ الرمز');
-    expect(copied, secretText);
-    await _tapText(tester, 'تم، نسخت الرمز');
+    expect(copied, code);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.textContaining('ينتهي خلال 09:'), findsOneWidget);
+    expect(find.textContaining('مرة واحدة فقط'), findsOneWidget);
 
-    // gone for good: nothing on the screen shows it again
-    expect(find.text(secretText), findsNothing);
-    expect(find.byType(SelectableText), findsNothing);
-    expect(find.text('جهاز المزرعة'), findsOneWidget);
+    // it expires after 10 minutes and a new code can be asked for
+    await tester.pump(const Duration(minutes: 10));
+    expect(find.text('انتهت صلاحية الرمز'), findsOneWidget);
+    await _tapText(tester, 'رمز جديد');
+    expect(find.textContaining('ينتهي خلال 09:5'), findsOneWidget);
+    final newCode = tester.widget<Text>(codeFinder).data!;
+    expect(newCode, matches(RegExp(r'^[0-9]{6}$')));
 
-    // add a sensor to the new device
+    // the device is "waiting" behind the dialog until its hardware pairs
+    _mock.simulatePairing('dev_0001');
+    await tester.pump(const Duration(seconds: 5)); // the screen polls every few seconds
+    await _settle(tester);
+    expect(find.text('تم اقتران "جهاز المزرعة"'), findsOneWidget);
+    await _tapText(tester, 'تم');
+    expect(find.descendant(of: find.byKey(const ValueKey('device-dev_0001')), matching: find.text('متصل')), findsOneWidget);
+    expect(find.textContaining('في الانتظار'), findsNothing);
+
+    // after pairing: add a sensor and a pump
     await tester.ensureVisible(find.byKey(const ValueKey('device-dev_0001')));
     await tester.tap(find.descendant(of: find.byKey(const ValueKey('device-dev_0001')), matching: find.text('إضافة حساس')));
     await _settle(tester);
@@ -268,7 +283,6 @@ void main() {
     expect(find.text('حساس العناصر'), findsOneWidget);
     expect(find.textContaining('العناصر NPK'), findsWidgets);
 
-    // add a pump with a flow rate
     await tester.tap(find.descendant(of: find.byKey(const ValueKey('device-dev_0001')), matching: find.text('إضافة مضخة')));
     await _settle(tester);
     await tester.enterText(find.widgetWithText(TextFormField, 'اسم المضخة'), 'مضخة البئر');
@@ -277,6 +291,27 @@ void main() {
     await _settle(tester);
     expect(find.text('مضخة البئر'), findsOneWidget);
     expect(find.textContaining('8 لتر/دقيقة'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('devices: a waiting device shows "waiting" and offers no sensors or pumps until it pairs', (tester) async {
+    await _boot(tester);
+    await _settle(tester);
+    await tester.tap(find.text('الإعدادات'));
+    await _settle(tester);
+    await _tapText(tester, 'إدارة الأجهزة');
+
+    await _tapText(tester, 'إضافة جهاز');
+    await tester.enterText(find.widgetWithText(TextFormField, 'اسم الجهاز'), 'جهاز ينتظر');
+    await tester.tap(find.widgetWithText(FilledButton, 'إضافة'));
+    await _settle(tester);
+    await _tapText(tester, 'إغلاق');
+
+    final card = find.byKey(const ValueKey('device-dev_0001'));
+    expect(find.descendant(of: card, matching: find.textContaining('في الانتظار')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.text('إضافة حساس')), findsNothing);
+    expect(find.descendant(of: card, matching: find.text('إضافة مضخة')), findsNothing);
+    expect(find.descendant(of: card, matching: find.text('رمز اقتران جديد')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

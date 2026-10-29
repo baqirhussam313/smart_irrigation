@@ -6,7 +6,7 @@ import '../models/device.dart';
 import '../models/irrigation_status.dart';
 import '../services/service_locator.dart';
 
-/// Devices with their sensors and pumps. A new device's secret is returned to the caller once and is not kept here.
+/// Devices with their sensors and pumps. A pairing code is handed to the caller once and is not kept here.
 class DevicesProvider extends ChangeNotifier {
   DevicesProvider(this._locator) {
     _locator.addListener(_onApiChanged);
@@ -51,9 +51,11 @@ class DevicesProvider extends ChangeNotifier {
     load();
   }
 
-  Future<void> load() async {
-    _loading = true;
-    _notify();
+  Future<void> load({bool silent = false}) async {
+    if (!silent) {
+      _loading = true;
+      _notify();
+    }
     final api = _locator.api;
     final devices = await api.getDevices();
     final sensors = await api.getSensors();
@@ -79,8 +81,10 @@ class DevicesProvider extends ChangeNotifier {
     return result;
   }
 
-  /// Registers a device. The returned [NewDevice.secret] is for the caller to show once; it is not stored.
-  Future<Result<NewDevice>> createDevice(String name) => _mutate(() => _locator.api.createDevice(name));
+  /// Adds a device that waits for its hardware. The returned code is for the caller to show; it is not stored.
+  Future<Result<PairingCode>> createPairing(String name) => _mutate(() => _locator.api.createPairing(name));
+
+  Future<Result<PairingCode>> renewPairing(String deviceId) => _mutate(() => _locator.api.renewPairing(deviceId));
 
   Future<Result<DeviceInfo>> renameDevice(String deviceId, String name) =>
       _mutate(() => _locator.api.renameDevice(deviceId, name));

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -66,10 +65,13 @@ class _Day {
 }
 
 class _MDevice {
-  _MDevice(this.id, this.name);
+  _MDevice(this.id, this.name, {this.paired = true});
 
   final String id;
   String name;
+  bool paired;
+  String? code;
+  DateTime? pairAt; // the simulated hardware pairs by itself at this time
 }
 
 class _MSensor {
@@ -1284,11 +1286,29 @@ class MockApiService implements IrrigationApi {
 
   // ---------------------------------------------------------------- API: devices, sensors, pumps
 
+  /// The simulated hardware presents the code: the device becomes paired. Tests call this directly.
+  void simulatePairing(String deviceId) {
+    final device = _devices[deviceId];
+    if (device == null) return;
+    device.paired = true;
+    device.code = null;
+    device.pairAt = null;
+  }
+
+  void _autoPair() {
+    final now = _clock();
+    for (final d in _devices.values) {
+      final at = d.pairAt;
+      if (!d.paired && at != null && !now.isBefore(at)) simulatePairing(d.id);
+    }
+  }
+
   DeviceInfo _deviceModel(_MDevice d) => DeviceInfo(
         id: d.id,
         name: d.name,
         simulated: true,
-        online: _online(_clock()),
+        paired: d.paired,
+        online: d.paired && _online(_clock()),
         sensorIds: [for (final s in _sensors.values) if (s.deviceId == d.id) s.id],
         pumpIds: [for (final p in _pumps.values) if (p.deviceId == d.id) p.id],
       );
@@ -1300,7 +1320,10 @@ class MockApiService implements IrrigationApi {
       PumpInfo(id: p.id, deviceId: p.deviceId, zoneId: p.zoneId, name: p.name, kind: p.kind, flowLpm: p.flowLpm);
 
   @override
-  Future<Result<List<DeviceInfo>>> getDevices() => _respond(() => [for (final d in _devices.values) _deviceModel(d)]);
+  Future<Result<List<DeviceInfo>>> getDevices() => _respond(() {
+        _autoPair();
+        return [for (final d in _devices.values) _deviceModel(d)];
+      });
 
   @override
   Future<Result<List<SensorInfo>>> getSensors() => _respond(() => [for (final s in _sensors.values) _sensorModel(s)]);
@@ -1308,16 +1331,39 @@ class MockApiService implements IrrigationApi {
   @override
   Future<Result<List<PumpInfo>>> getPumps() => _respond(() => [for (final p in _pumps.values) _pumpModel(p)]);
 
-  /// A random one-time secret, like the real server's token (the mock keeps nothing of it).
-  String _newSecret() => base64Url.encode(List<int>.generate(32, (_) => Random.secure().nextInt(256))).replaceAll('=', '');
+  /// A random six-digit code. The mock keeps it only until the simulated hardware "types it in".
+  String _newCode() => Random.secure().nextInt(1000000).toString().padLeft(6, '0');
+
+  PairingCode _pairingOf(_MDevice d) {
+    d.code = _newCode();
+    d.pairAt = _clock().add(const Duration(seconds: 20));
+    return PairingCode(device: _deviceModel(d), code: d.code!, expiresInSeconds: 600);
+  }
 
   @override
-  Future<Result<NewDevice>> createDevice(String name) {
-    final device = _MDevice('dev_${(++_deviceSeq).toString().padLeft(4, '0')}', name);
+  Future<Result<PairingCode>> createPairing(String name) {
+    final device = _MDevice('dev_${(++_deviceSeq).toString().padLeft(4, '0')}', name, paired: false);
     _devices[device.id] = device;
-    // Like the backend: a new device comes with one moisture sensor.
-    _sensors[++_sensorSeq] = _MSensor(_sensorSeq, device.id, 'حساس التربة', SensorKind.moisture, null);
-    return _respond(() => NewDevice(device: _deviceModel(device), secret: _newSecret()));
+    return _respond(() => _pairingOf(device));
+  }
+
+  @override
+  Future<Result<PairingCode>> renewPairing(String deviceId) {
+    final device = _devices[deviceId];
+    if (device == null) return _refuse(_deviceNotFound);
+    if (device.paired) {
+      return _refuse(const AppException(AppErrorType.refused, 'هذا الجهاز مقترن بالفعل.',
+          code: 'device_already_paired', statusCode: 409));
+    }
+    return _respond(() => _pairingOf(device));
+  }
+
+  AppException? _notPaired(String deviceId) {
+    final device = _devices[deviceId];
+    if (device == null) return _deviceNotFound;
+    if (device.paired) return null;
+    return const AppException(AppErrorType.refused, 'الجهاز لم يقترن بعد. أضف حساساته ومضخاته بعد الاقتران.',
+        code: 'device_not_paired', statusCode: 409);
   }
 
   @override
@@ -1358,7 +1404,8 @@ class MockApiService implements IrrigationApi {
     required String name,
     required SensorKind kind,
   }) {
-    if (!_devices.containsKey(deviceId)) return _refuse(_deviceNotFound);
+    final problem = _notPaired(deviceId);
+    if (problem != null) return _refuse(problem);
     final sensor = _MSensor(++_sensorSeq, deviceId, name, kind, null);
     _sensors[sensor.id] = sensor;
     return _respond(() => _sensorModel(sensor));
@@ -1392,7 +1439,8 @@ class MockApiService implements IrrigationApi {
     required PumpType kind,
     required double flowLpm,
   }) {
-    if (!_devices.containsKey(deviceId)) return _refuse(_deviceNotFound);
+    final problem = _notPaired(deviceId);
+    if (problem != null) return _refuse(problem);
     if (flowLpm <= 0 || flowLpm > 1000) {
       return _refuse(const AppException(AppErrorType.validation, 'معدل التدفق يجب أن يكون بين 0 و1000 لتر/دقيقة.',
           statusCode: 422));

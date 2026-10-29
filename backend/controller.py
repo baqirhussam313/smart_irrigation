@@ -48,6 +48,9 @@ logger = logging.getLogger("smart_irrigation.controller")
 Clock = Callable[[], datetime]
 
 REBOOT_SECONDS = 8
+PAIRING_CODE_SECONDS = 600  # a pairing code lives 10 minutes and works once
+PAIR_MAX_FAILURES = 5  # wrong codes from one IP before it is locked out
+PAIR_LOCK_SECONDS = 900
 AI_MESSAGE_HOLD_SECONDS = 60
 DECISION_LOG_INTERVAL_SECONDS = 60
 READING_RETENTION_DAYS = 14
@@ -92,6 +95,7 @@ class SystemController:
         self._ai_state: dict[int, dict] = {}
         self._last_tick = clock()
         self._last_prune = self._last_tick
+        self._pair_failures: dict[str, dict] = {}  # ip -> {count, first, locked_until}
 
         with self.lock, self.db.transaction():
             self._bootstrap()
@@ -896,6 +900,8 @@ class SystemController:
             "device_id": device["id"],
             "name": device["name"],
             "simulated": bool(device["simulated"]),
+            "paired": bool(device["paired"]),
+            "pairing_expires_at": None if device["paired"] else parse_dt(self.store.last_code_expiry(device["id"])),
             "online": self._device_online(device, now),
             "last_seen": parse_dt(device["last_seen"]),
             "created_at": parse_dt(device["created_at"]),
@@ -919,6 +925,88 @@ class SystemController:
             view = self._device_view(self.store.get_device(device_id), now)  # type: ignore[arg-type]
             view["token"] = token
             return view
+
+    # ------------------------------------------------------------ pairing by short code
+
+    def _new_code(self, device_id: str, now: datetime) -> tuple[str, datetime]:
+        """A fresh six-digit code for a waiting device. Only its hash is stored."""
+        while True:
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            open_row = self.store.find_open_code(hash_token(f"pair:{code}"))
+            if open_row is None:
+                break
+        expires = now + timedelta(seconds=PAIRING_CODE_SECONDS)
+        self.store.add_pairing_code(hash_token(f"pair:{code}"), device_id, now, expires)
+        return code, expires
+
+    def _pairing_view(self, device_id: str, code: str, now: datetime) -> dict:
+        view = self._device_view(self.store.get_device(device_id), now)  # type: ignore[arg-type]
+        view.update(code=code, expires_in_seconds=PAIRING_CODE_SECONDS)
+        return view
+
+    def create_pairing(self, name: str, actor: str, ip: str) -> dict:
+        """A new device that waits for its hardware: returns the single-use code to type into the device."""
+        with self.lock, self.db.transaction():
+            now = self.clock()
+            device_id = f"dev_{uuid.uuid4().hex[:12]}"
+            # The placeholder token hash belongs to a random value nobody knows, so the waiting device cannot log in.
+            self.store.create_device(
+                device_id, name, hash_token(secrets.token_urlsafe(32)), False, False, now, paired=False
+            )
+            code, _ = self._new_code(device_id, now)
+            self.audit.log(actor, "device_pairing_requested", "ok", ip=ip, params={"device_id": device_id, "name": name})
+            return self._pairing_view(device_id, code, now)
+
+    def renew_pairing(self, device_id: str, actor: str, ip: str) -> dict:
+        """A new code for a device that has not paired yet; the earlier code stops working."""
+        with self.lock, self.db.transaction():
+            device = self.store.get_device(device_id)
+            if device is None:
+                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            if device["paired"]:
+                raise ApiError(409, "device_already_paired", "هذا الجهاز مقترن بالفعل.")
+            now = self.clock()
+            self.store.drop_codes(device_id)
+            code, _ = self._new_code(device_id, now)
+            self.audit.log(actor, "device_pairing_renewed", "ok", ip=ip, params={"device_id": device_id})
+            return self._pairing_view(device_id, code, now)
+
+    def _pair_refuse(self, ip: str, now: datetime) -> ApiError:
+        entry = self._pair_failures.setdefault(ip, {"count": 0, "first": now, "locked_until": None})
+        if (now - entry["first"]).total_seconds() > PAIR_LOCK_SECONDS and entry["locked_until"] is None:
+            entry.update(count=0, first=now)
+        entry["count"] += 1
+        if entry["count"] >= PAIR_MAX_FAILURES:
+            entry["locked_until"] = now + timedelta(seconds=PAIR_LOCK_SECONDS)
+        self.audit.log(f"ip:{ip}", "device_pair", "refused", ip=ip, code="invalid_pairing_code")
+        return ApiError(400, "invalid_pairing_code", "رمز الاقتران غير صحيح أو منتهي الصلاحية أو مستخدم من قبل.")
+
+    def pair(self, code: str, hardware_id: str | None, ip: str) -> dict:
+        """Exchange a valid code for the device id and a new token (returned exactly once)."""
+        with self.lock, self.db.transaction():
+            now = self.clock()
+            entry = self._pair_failures.get(ip)
+            if entry and entry["locked_until"] is not None:
+                if now < entry["locked_until"]:
+                    left = int((entry["locked_until"] - now).total_seconds()) + 1
+                    self.audit.log(f"ip:{ip}", "device_pair", "refused", ip=ip, code="pairing_locked")
+                    raise ApiError(
+                        429, "pairing_locked", "تم قفل الاقتران مؤقتاً بسبب محاولات خاطئة كثيرة. حاول لاحقاً.",
+                        retry_after_seconds=left,
+                    )
+                del self._pair_failures[ip]
+            row = self.store.find_open_code(hash_token(f"pair:{code}"))
+            expires = parse_dt(row["expires_at"]) if row else None
+            device = self.store.get_device(row["device_id"]) if row else None
+            if row is None or expires is None or now >= expires or device is None or device["paired"]:
+                raise self._pair_refuse(ip, now)
+            token = secrets.token_urlsafe(32)
+            self.store.use_code(row["id"], now)
+            self.store.update_device(device["id"], token_hash=hash_token(token), paired=True, hardware_id=hardware_id)
+            self.store.mark_device_seen(device["id"], now)  # paired and talking: it shows as connected at once
+            self._pair_failures.pop(ip, None)
+            self.audit.log(f"device:{device['id']}", "device_pair", "ok", ip=ip, params={"device_id": device["id"]})
+            return {"device_id": device["id"], "name": device["name"], "token": token, "server_time": now}
 
     def list_devices(self) -> list[dict]:
         with self.lock:
@@ -962,10 +1050,16 @@ class SystemController:
             "name": sensor["name"], "kind": sensor["kind"], "last_seen": parse_dt(sensor["last_seen"]),
         }
 
+    def _require_paired(self, device_id: str) -> None:
+        device = self.store.get_device(device_id)
+        if device is None:
+            raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+        if not device["paired"]:
+            raise ApiError(409, "device_not_paired", "الجهاز لم يقترن بعد. أضف حساساته ومضخاته بعد الاقتران.")
+
     def create_sensor(self, data: SensorCreate, actor: str, ip: str) -> dict:
         with self.lock, self.db.transaction():
-            if self.store.get_device(data.device_id) is None:
-                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            self._require_paired(data.device_id)
             if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
                 raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
             sensor_id = self.store.create_sensor(data.device_id, data.name, data.zone_id, self.clock(), data.kind)
@@ -1002,8 +1096,7 @@ class SystemController:
 
     def create_pump(self, data: PumpCreate, actor: str, ip: str) -> dict:
         with self.lock, self.db.transaction():
-            if self.store.get_device(data.device_id) is None:
-                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            self._require_paired(data.device_id)
             if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
                 raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
             name = data.name or _KIND_AR[data.kind]

@@ -20,7 +20,10 @@ def parse_dt(value: str | None) -> datetime | None:
 # Columns that update_row() may touch, per table. Column names never come from clients.
 _UPDATABLE: dict[str, frozenset[str]] = {
     "devices": frozenset(
-        {"name", "token_hash", "simulated", "last_seen", "wifi_rssi", "reboot_until", "pending_reboot", "pending_sync"}
+        {
+            "name", "token_hash", "simulated", "last_seen", "wifi_rssi", "reboot_until", "pending_reboot",
+            "pending_sync", "paired", "hardware_id",
+        }
     ),
     "plants": frozenset(
         {
@@ -83,12 +86,42 @@ class Store:
     # ------------------------------------------------------------ devices
 
     def create_device(
-        self, device_id: str, name: str, token_hash: str, simulated: bool, is_legacy: bool, now: datetime
+        self, device_id: str, name: str, token_hash: str, simulated: bool, is_legacy: bool, now: datetime,
+        paired: bool = True,
     ) -> None:
         self.db.execute(
-            "INSERT INTO devices(id, name, token_hash, simulated, is_legacy, created_at) VALUES(?, ?, ?, ?, ?, ?)",
-            (device_id, name, token_hash, int(simulated), int(is_legacy), now.isoformat()),
+            "INSERT INTO devices(id, name, token_hash, simulated, is_legacy, created_at, paired)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (device_id, name, token_hash, int(simulated), int(is_legacy), now.isoformat(), int(paired)),
         )
+
+    # ------------------------------------------------------------ pairing codes (hashes only)
+
+    def add_pairing_code(self, code_hash: str, device_id: str, now: datetime, expires_at: datetime) -> None:
+        self.db.execute(
+            "INSERT INTO pairing_codes(code_hash, device_id, created_at, expires_at) VALUES(?, ?, ?, ?)",
+            (code_hash, device_id, now.isoformat(), expires_at.isoformat()),
+        )
+
+    def find_open_code(self, code_hash: str) -> dict | None:
+        """The code row for this hash that has not been used yet (it may still be expired)."""
+        return self.db.query_one(
+            "SELECT * FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1",
+            (code_hash,),
+        )
+
+    def use_code(self, code_id: int, now: datetime) -> None:
+        self.db.execute("UPDATE pairing_codes SET used_at = ? WHERE id = ?", (now.isoformat(), code_id))
+
+    def drop_codes(self, device_id: str) -> None:
+        self.db.execute("DELETE FROM pairing_codes WHERE device_id = ?", (device_id,))
+
+    def last_code_expiry(self, device_id: str) -> str | None:
+        row = self.db.query_one(
+            "SELECT expires_at FROM pairing_codes WHERE device_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1",
+            (device_id,),
+        )
+        return row["expires_at"] if row else None
 
     def get_device(self, device_id: str) -> dict | None:
         return self.db.query_one("SELECT * FROM devices WHERE id = ?", (device_id,))
@@ -107,6 +140,7 @@ class Store:
 
     def delete_device(self, device_id: str) -> None:
         """Remove the device row. Its sensors and pumps must already be gone."""
+        self.db.execute("DELETE FROM pairing_codes WHERE device_id = ?", (device_id,))
         self.db.execute("DELETE FROM devices WHERE id = ?", (device_id,))
 
     def mark_device_seen(self, device_id: str, now: datetime, wifi_rssi: int | None = None) -> None:

@@ -22,11 +22,12 @@ class _Clock {
   void advance(int seconds) => now = now.add(Duration(seconds: seconds));
 }
 
-/// A new device with a moisture sensor and one water pump, wired into a new zone.
+/// A paired device with a moisture sensor and one water pump, wired into a new zone.
 Future<({int zoneId, int pumpId})> _makeZone(MockApiService api, String name, {double flow = 6}) async {
-  final device = (await api.createDevice('جهاز $name')).valueOrNull!;
+  final device = await _pairedDevice(api, 'جهاز $name');
+  final sensor = (await api.createSensor(deviceId: device.id, name: 'حساس $name', kind: SensorKind.moisture)).valueOrNull!;
   final pump = (await api.createPump(
-    deviceId: device.device.id,
+    deviceId: device.id,
     name: 'مضخة $name',
     kind: PumpType.water,
     flowLpm: flow,
@@ -36,11 +37,17 @@ Future<({int zoneId, int pumpId})> _makeZone(MockApiService api, String name, {d
     name: name,
     areaM2: 10,
     irrigationType: IrrigationType.drip,
-    sensorIds: device.device.sensorIds,
+    sensorIds: [sensor.id],
     pumpIds: [pump.id],
   ))
       .valueOrNull!;
   return (zoneId: zone.id, pumpId: pump.id);
+}
+
+Future<DeviceInfo> _pairedDevice(MockApiService api, String name) async {
+  final pairing = (await api.createPairing(name)).valueOrNull!;
+  api.simulatePairing(pairing.device.id);
+  return (await api.getDevices()).valueOrNull!.firstWhere((d) => d.id == pairing.device.id);
 }
 
 void main() {
@@ -139,21 +146,40 @@ void main() {
       api = MockApiService(clock: clock.call, latency: Duration.zero);
     });
 
-    test('a new device returns a different secret each time and the device list never carries it', () async {
-      final a = (await api.createDevice('أ')).valueOrNull!;
-      final b = (await api.createDevice('ب')).valueOrNull!;
-      expect(a.secret.length, greaterThanOrEqualTo(32));
-      expect(a.secret, isNot(b.secret));
+    test('pairing: a new device waits with a six-digit code; hardware can be added only after it pairs', () async {
+      final a = (await api.createPairing('أ')).valueOrNull!;
+      final b = (await api.createPairing('ب')).valueOrNull!;
+      expect(a.code, matches(RegExp(r'^[0-9]{6}$')));
+      expect(a.expiresInSeconds, 600);
+      expect(a.device.paired, isFalse);
+      expect(a.device.online, isFalse);
+      expect(b.device.id, isNot(a.device.id));
+
+      final refusedSensor = await api.createSensor(deviceId: a.device.id, name: 'ح', kind: SensorKind.npk);
+      expect(refusedSensor.errorOrNull?.code, 'device_not_paired');
+      expect((await api.createPump(deviceId: a.device.id, name: 'م', kind: PumpType.water, flowLpm: 5)).errorOrNull?.code,
+          'device_not_paired');
+
+      api.simulatePairing(a.device.id);
       final listed = (await api.getDevices()).valueOrNull!;
-      expect(listed.map((d) => d.name), containsAll(['أ', 'ب']));
-      expect(listed.map((d) => d.toString()).join(), isNot(contains(a.secret)));
-      // like the backend, a new device comes with one moisture sensor
-      final sensors = (await api.getSensors()).valueOrNull!.where((s) => s.deviceId == a.device.id);
-      expect(sensors.single.kind, SensorKind.moisture);
+      expect(listed.firstWhere((d) => d.id == a.device.id).paired, isTrue);
+      expect(listed.firstWhere((d) => d.id == a.device.id).online, isTrue);
+      expect(listed.firstWhere((d) => d.id == b.device.id).paired, isFalse); // the other one still waits
+      expect((await api.createSensor(deviceId: a.device.id, name: 'ح', kind: SensorKind.npk)).isSuccess, isTrue);
+      expect(listed.map((d) => d.toString()).join(), isNot(contains(a.code)));
+    });
+
+    test('a waiting device can get a new code, a paired one cannot, and the simulated hardware pairs by itself', () async {
+      final a = (await api.createPairing('أ')).valueOrNull!;
+      final renewed = (await api.renewPairing(a.device.id)).valueOrNull!;
+      expect(renewed.code, matches(RegExp(r'^[0-9]{6}$')));
+      clock.advance(25); // the simulated hardware types the code in after about 20 s
+      expect((await api.getDevices()).valueOrNull!.firstWhere((d) => d.id == a.device.id).paired, isTrue);
+      expect((await api.renewPairing(a.device.id)).errorOrNull?.code, 'device_already_paired');
     });
 
     test('sensors take a type; pumps take a type and a flow rate; all can be renamed', () async {
-      final d = (await api.createDevice('جهاز')).valueOrNull!.device;
+      final d = await _pairedDevice(api, 'جهاز');
       for (final kind in SensorKind.values) {
         final s = (await api.createSensor(deviceId: d.id, name: 'ح ${kind.apiName}', kind: kind)).valueOrNull!;
         expect(s.kind, kind);
@@ -240,7 +266,7 @@ void main() {
   });
 
   group('DevicesProvider', () {
-    test('keeps no secret: it only hands the one-time secret back to the caller', () async {
+    test('keeps no code: it only hands the one-time pairing code back to the caller', () async {
       final locator = ServiceLocator(
         settingsStore: InMemorySettingsStore(initial: AppSettings.defaults),
         notifications: NoopNotificationService(),
@@ -248,13 +274,13 @@ void main() {
       );
       final provider = DevicesProvider(locator);
       await provider.load();
-      final result = await provider.createDevice('جديد');
-      final secret = result.valueOrNull!.secret;
-      expect(secret, isNotEmpty);
+      final result = await provider.createPairing('جديد');
+      final code = result.valueOrNull!.code;
+      expect(code, hasLength(6));
       expect(provider.devices.map((d) => d.name), contains('جديد'));
+      expect(provider.devices.firstWhere((d) => d.name == 'جديد').paired, isFalse);
       await provider.load();
-      expect(provider.devices.map((d) => '${d.id}${d.name}${d.sensorIds}${d.pumpIds}').join(), isNot(contains(secret)));
-      expect(provider.sensorsOf(result.valueOrNull!.device.id).length, 1);
+      expect(provider.devices.map((d) => '${d.id}${d.name}${d.sensorIds}${d.pumpIds}${d.paired}').join(), isNot(contains(code)));
       provider.dispose();
       locator.dispose();
     });
@@ -280,7 +306,8 @@ void main() {
         Map<String, dynamic> sensor(String kind) =>
             {'sensor_id': 5, 'device_id': 'dev_1', 'zone_id': null, 'name': 'ح', 'kind': kind};
         final (status, body) = switch (key) {
-          'POST /api/devices' => (201, {...device(), 'token': 'SECRET-ONCE-123'}),
+          'POST /api/devices/pairing-code' => (201, {...device(), 'paired': false, 'code': '482913', 'expires_in_seconds': 600}),
+          'POST /api/devices/dev_1/pairing-code' => (200, {...device(), 'paired': false, 'code': '771204', 'expires_in_seconds': 600}),
           'PATCH /api/devices/dev_1' => (200, device(name: 'جديد')),
           'DELETE /api/devices/dev_1' => (200, {'ok': true, 'message_ar': 'تم حذف الجهاز وإيقاف مضخاته.', 'pumps_stopped': 1}),
           'POST /api/sensors' => (201, sensor('npk')),
@@ -305,16 +332,23 @@ void main() {
 
     Object? bodyOf(int i) => requests[i].body.isEmpty ? null : jsonDecode(requests[i].body);
 
-    test('create / rename / delete a device, with the user key only', () async {
-      final created = (await api.createDevice('د')).valueOrNull!;
-      expect(created.secret, 'SECRET-ONCE-123');
+    test('pair (code) / renew / rename / delete a device, with the user key only', () async {
+      final created = (await api.createPairing('د')).valueOrNull!;
+      expect(created.code, '482913');
+      expect(created.expiresInSeconds, 600);
       expect(created.device.id, 'dev_1');
+      expect(created.device.paired, isFalse);
+      expect((await api.renewPairing('dev_1')).valueOrNull?.code, '771204');
       expect((await api.renameDevice('dev_1', 'جديد')).valueOrNull?.name, 'جديد');
       expect((await api.deleteDevice('dev_1')).valueOrNull, contains('حذف'));
-      expect(requests.map((r) => '${r.method} ${r.url.path}'),
-          ['POST /api/devices', 'PATCH /api/devices/dev_1', 'DELETE /api/devices/dev_1']);
-      expect(bodyOf(0), {'name': 'د', 'simulated': false});
-      expect(bodyOf(1), {'name': 'جديد'});
+      expect(requests.map((r) => '${r.method} ${r.url.path}'), [
+        'POST /api/devices/pairing-code',
+        'POST /api/devices/dev_1/pairing-code',
+        'PATCH /api/devices/dev_1',
+        'DELETE /api/devices/dev_1',
+      ]);
+      expect(bodyOf(0), {'name': 'د'});
+      expect(bodyOf(2), {'name': 'جديد'});
       for (final r in requests) {
         expect(r.headers['X-API-Key'], 'k' * 30);
         expect(r.headers.keys.map((k) => k.toLowerCase()), isNot(contains('x-device-token')));

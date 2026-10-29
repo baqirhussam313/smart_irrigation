@@ -17,13 +17,14 @@ enum SensorKind {
       SensorKind.values.firstWhere((k) => k.apiName == value, orElse: () => SensorKind.moisture);
 }
 
-/// A registered device (one microcontroller). Its secret is shown once at creation and is never part of this model.
+/// A device (one microcontroller). It waits until its hardware pairs; its token never reaches the app.
 class DeviceInfo {
   const DeviceInfo({
     required this.id,
     required this.name,
     required this.simulated,
     required this.online,
+    required this.paired,
     required this.sensorIds,
     required this.pumpIds,
   });
@@ -32,6 +33,9 @@ class DeviceInfo {
   final String name;
   final bool simulated;
   final bool online;
+
+  /// False while the device waits for its hardware to present the pairing code.
+  final bool paired;
   final List<int> sensorIds;
   final List<int> pumpIds;
 
@@ -40,21 +44,25 @@ class DeviceInfo {
         name: asString(json['name']),
         simulated: asBool(json['simulated']),
         online: asBool(json['online']),
+        paired: asBool(json['paired'], true),
         sensorIds: [for (final e in asList(json['sensor_ids'])) asInt(e)],
         pumpIds: [for (final e in asList(json['pump_ids'])) asInt(e)],
       );
 }
 
-/// Result of registering a device: the device and the one-time secret to flash onto it.
-/// Show [secret] once and drop it; it must never be stored or listed again.
-class NewDevice {
-  const NewDevice({required this.device, required this.secret});
+/// A single-use six-digit code that pairs the device with the server. Shown once, valid [expiresInSeconds].
+class PairingCode {
+  const PairingCode({required this.device, required this.code, required this.expiresInSeconds});
 
   final DeviceInfo device;
-  final String secret;
+  final String code;
+  final int expiresInSeconds;
 
-  factory NewDevice.fromJson(Map<String, dynamic> json) =>
-      NewDevice(device: DeviceInfo.fromJson(json), secret: asString(json['token']));
+  factory PairingCode.fromJson(Map<String, dynamic> json) => PairingCode(
+        device: DeviceInfo.fromJson(json),
+        code: asString(json['code']),
+        expiresInSeconds: asInt(json['expires_in_seconds'], 600),
+      );
 }
 
 class SensorInfo {

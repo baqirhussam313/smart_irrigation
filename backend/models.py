@@ -91,6 +91,17 @@ class DeviceUpdate(StrictModel):
     name: str = Field(min_length=1, max_length=80)
 
 
+class PairingCodeRequest(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class PairRequest(StrictModel):
+    """Sent by the device. The code is exactly six digits; the hardware id (MAC, chip id) is optional."""
+
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    hardware_id: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-:.]+$")
+
+
 class SensorCreate(StrictModel):
     device_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
     name: str = Field(min_length=1, max_length=80)
@@ -435,6 +446,8 @@ class DeviceInfo(BaseModel):
     device_id: str
     name: str
     simulated: bool
+    paired: bool = True
+    pairing_expires_at: datetime | None = None
     online: bool
     last_seen: datetime | None
     created_at: datetime
@@ -444,6 +457,18 @@ class DeviceInfo(BaseModel):
 
 class DeviceCreated(DeviceInfo):
     token: str = Field(description="Shown once. Store it on the device; the server keeps only a hash.")
+
+
+class PairingCode(DeviceInfo):
+    code: str = Field(description="Six digits, shown once. The server keeps only a hash.")
+    expires_in_seconds: int
+
+
+class PairResult(BaseModel):
+    device_id: str
+    name: str
+    token: str = Field(description="Shown once. Store it on the device; the server keeps only a hash.")
+    server_time: datetime
 
 
 class SensorInfo(BaseModel):

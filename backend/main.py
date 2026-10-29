@@ -37,6 +37,10 @@ from models import (
     IngestResult,
     ModeRequest,
     OverviewResponse,
+    PairingCode,
+    PairingCodeRequest,
+    PairRequest,
+    PairResult,
     Plant,
     PlantCreate,
     PlantTemplate,
@@ -112,6 +116,7 @@ def create_app(
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
     limiter = IpRateLimiter(settings.rate_limit, exempt_paths=exempt)
+    pair_limiter = IpRateLimiter(settings.pair_rate_limit)  # strict, for POST /api/devices/pair only
     key_limiter = ApiKeyRateLimiter(settings.rate_limit_key, settings.api_key, exempt_paths=exempt)
 
     @asynccontextmanager
@@ -153,6 +158,7 @@ def create_app(
     app.state.db = db
     app.state.weather = weather
     app.state.limiter = limiter
+    app.state.pair_limiter = pair_limiter
     app.state.key_limiter = key_limiter
     app.state.audit = audit
 
@@ -169,6 +175,11 @@ def create_app(
                 response = _error(413, "payload_too_large", "حجم الطلب أكبر من المسموح (5 ميغابايت).")
                 apply_security_headers(request.url.path, response.headers)
                 return response
+        if request.url.path == "/api/devices/pair" and not pair_limiter.allow(request):
+            response = _error(429, "rate_limited", "عدد محاولات الاقتران كبير جداً، حاول بعد دقيقة.")
+            response.headers["Retry-After"] = "60"
+            apply_security_headers(request.url.path, response.headers)
+            return response
         # A valid key gets its own bigger budget; no key or a wrong key stays on the strict per-IP budget.
         allowed = key_limiter.allow(request) if key_limiter.has_valid_key(request) else limiter.allow(request)
         if not allowed:
@@ -411,6 +422,14 @@ def create_app(
     def list_devices() -> list[dict]:
         return controller.list_devices()
 
+    @api.post("/devices/pairing-code", response_model=PairingCode, status_code=201)
+    def create_pairing_code(body: PairingCodeRequest, request: Request) -> dict:
+        return controller.create_pairing(body.name, "admin", client_ip(request))
+
+    @api.post("/devices/{device_id}/pairing-code", response_model=PairingCode)
+    def renew_pairing_code(request: Request, device_id: str = Path(pattern=r"^[A-Za-z0-9_\-]{1,64}$")) -> dict:
+        return controller.renew_pairing(device_id, "admin", client_ip(request))
+
     @api.patch("/devices/{device_id}", response_model=DeviceInfo)
     def rename_device(
         body: DeviceUpdate, request: Request, device_id: str = Path(pattern=r"^[A-Za-z0-9_\-]{1,64}$")
@@ -493,6 +512,13 @@ def create_app(
 
     # ------------------------------------------------------------ microcontroller API
 
+    # No API key and no device token: the code itself is the credential. Strictly rate limited and locked per IP.
+    pair_api = APIRouter(prefix="/api/devices", tags=["device"])
+
+    @pair_api.post("/pair", response_model=PairResult)
+    def pair_device(body: PairRequest, request: Request) -> dict:
+        return controller.pair(body.code, body.hardware_id, client_ip(request))
+
     device_api = APIRouter(prefix="/api/device", dependencies=[Depends(require_device_token)], tags=["device"])
 
     @device_api.post("/readings", response_model=IngestResult)
@@ -508,6 +534,7 @@ def create_app(
         controller.heartbeat(device["id"])
         return controller.device_commands(device["id"])
 
+    app.include_router(pair_api)
     app.include_router(api)
     app.include_router(device_api)
     return app

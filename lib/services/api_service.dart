@@ -79,8 +79,11 @@ abstract interface class IrrigationApi {
   Future<Result<List<SensorInfo>>> getSensors();
   Future<Result<List<PumpInfo>>> getPumps();
 
-  /// Registers a device. The returned secret is shown once and never again.
-  Future<Result<NewDevice>> createDevice(String name);
+  /// Adds a device that waits for its hardware and returns the single-use pairing code (shown once).
+  Future<Result<PairingCode>> createPairing(String name);
+
+  /// A new code for a device that has not paired yet; the old code stops working.
+  Future<Result<PairingCode>> renewPairing(String deviceId);
   Future<Result<DeviceInfo>> renameDevice(String deviceId, String name);
 
   /// Deletes the device with its sensors and pumps. Running pumps are stopped first.
@@ -323,8 +326,12 @@ class ApiService implements IrrigationApi {
   Future<Result<List<PumpInfo>>> getPumps() async => _parseList(await _http.get('/api/pumps'), PumpInfo.fromJson);
 
   @override
-  Future<Result<NewDevice>> createDevice(String name) async =>
-      _parse(await _http.post('/api/devices', body: {'name': name, 'simulated': false}), NewDevice.fromJson);
+  Future<Result<PairingCode>> createPairing(String name) async =>
+      _parse(await _http.post('/api/devices/pairing-code', body: {'name': name}), PairingCode.fromJson);
+
+  @override
+  Future<Result<PairingCode>> renewPairing(String deviceId) async =>
+      _parse(await _http.post('/api/devices/$deviceId/pairing-code'), PairingCode.fromJson);
 
   @override
   Future<Result<DeviceInfo>> renameDevice(String deviceId, String name) async =>

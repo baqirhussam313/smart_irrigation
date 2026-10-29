@@ -90,6 +90,8 @@ def find_device_by_token(store: Any, token: str | None) -> dict | None:
     device = store.get_device_by_token_hash(token_hash)
     if device is None or not secrets.compare_digest(device["token_hash"], token_hash):
         return None
+    if not device.get("paired", 1):
+        return None  # a device still waiting for its pairing code has no usable token
     return device
 
 
@@ -157,7 +159,9 @@ def apply_security_headers(path: str, headers: Any) -> None:
 
 # ---------------------------------------------------------------- audit log
 
-_SENSITIVE_KEYS = {"api_key", "x-api-key", "token", "device_token", "x-device-token", "password", "secret"}
+_SENSITIVE_KEYS = {
+    "api_key", "x-api-key", "token", "device_token", "x-device-token", "password", "secret", "code", "pairing_code",
+}
 
 
 class _JsonFormatter(logging.Formatter):

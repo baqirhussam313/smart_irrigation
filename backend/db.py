@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -159,6 +159,22 @@ ALTER TABLE sensors ADD COLUMN kind TEXT NOT NULL DEFAULT 'moisture';
 """
 
 
+# Device pairing: a device waits (paired = 0) until it presents a single-use code. Only code hashes are stored.
+MIGRATION_V3 = """
+ALTER TABLE devices ADD COLUMN paired INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE devices ADD COLUMN hardware_id TEXT;
+CREATE TABLE pairing_codes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash  TEXT NOT NULL,
+    device_id  TEXT NOT NULL REFERENCES devices(id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at    TEXT
+);
+CREATE INDEX idx_pairing_hash ON pairing_codes(code_hash);
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -185,6 +201,9 @@ class Database:
                 version = 1
             if version == 1:
                 self._conn.executescript("BEGIN;" + MIGRATION_V2 + "PRAGMA user_version = 2; COMMIT;")
+                version = 2
+            if version == 2:
+                self._conn.executescript("BEGIN;" + MIGRATION_V3 + "PRAGMA user_version = 3; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
