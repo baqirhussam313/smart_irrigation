@@ -31,7 +31,7 @@ _UPDATABLE: dict[str, frozenset[str]] = {
     "zones": frozenset(
         {"name", "plant_id", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters", "auto_mode"}
     ),
-    "sensors": frozenset({"zone_id", "name", "last_reading_id", "last_seen"}),
+    "sensors": frozenset({"zone_id", "name", "kind", "last_reading_id", "last_seen"}),
     "pumps": frozenset({"zone_id", "name", "flow_lpm"}),
     "alerts": frozenset({"message_ar", "updated_at", "active", "acknowledged", "resolved_at"}),
 }
@@ -104,6 +104,10 @@ class Store:
 
     def update_device(self, device_id: str, **fields: Any) -> None:
         self._update_row("devices", device_id, fields)
+
+    def delete_device(self, device_id: str) -> None:
+        """Remove the device row. Its sensors and pumps must already be gone."""
+        self.db.execute("DELETE FROM devices WHERE id = ?", (device_id,))
 
     def mark_device_seen(self, device_id: str, now: datetime, wifi_rssi: int | None = None) -> None:
         self.db.execute(
@@ -180,10 +184,12 @@ class Store:
 
     # ------------------------------------------------------------ sensors
 
-    def create_sensor(self, device_id: str, name: str, zone_id: int | None, now: datetime) -> int:
+    def create_sensor(
+        self, device_id: str, name: str, zone_id: int | None, now: datetime, kind: str = "moisture"
+    ) -> int:
         return self.db.insert(
-            "INSERT INTO sensors(device_id, zone_id, name, created_at) VALUES(?, ?, ?, ?)",
-            (device_id, zone_id, name, now.isoformat()),
+            "INSERT INTO sensors(device_id, zone_id, name, kind, created_at) VALUES(?, ?, ?, ?, ?)",
+            (device_id, zone_id, name, kind, now.isoformat()),
         )
 
     def get_sensor(self, sensor_id: int) -> dict | None:

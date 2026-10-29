@@ -5,6 +5,7 @@ import '../core/http_client.dart';
 import '../core/json.dart';
 import '../core/result.dart';
 import '../models/alert.dart';
+import '../models/device.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -28,9 +29,12 @@ abstract interface class IrrigationApi {
 
   /// The home page in one request: main status, reading, weather, alerts and every zone.
   Future<Result<Overview>> getOverview();
+  /// The user's plants plus the built-in templates that no zone has used yet.
   Future<Result<List<Plant>>> getPlants();
-  Future<Result<CommandResult>> setActivePlant(String plantId);
-  Future<Result<WeeklyStats>> getStats(StatsRange range);
+  Future<Result<Plant>> createPlant(NewPlant plant);
+
+  /// Totals cover the last 7 days. Without [zoneId] the main (first) zone is used.
+  Future<Result<WeeklyStats>> getStats(StatsRange range, {int? zoneId});
   Future<Result<WeatherInfo>> getWeather();
   Future<Result<CommandResult>> setWeatherSync(bool enabled);
   Future<Result<List<Alert>>> getAlerts();
@@ -46,20 +50,54 @@ abstract interface class IrrigationApi {
 
   Future<Result<List<Zone>>> getZones();
   Future<Result<ZonesSummary>> getSummary(StatsRange range);
-  Future<Result<List<HardwareItem>>> getHardware();
   Future<Result<Zone>> createZone({
     required String name,
     required double areaM2,
     required IrrigationType irrigationType,
+    String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
+  });
+
+  /// Edits a zone. [sensorIds] and [pumpIds] replace the zone's hardware; null leaves it as it is.
+  Future<Result<Zone>> updateZone(
+    int zoneId, {
+    String? name,
+    double? areaM2,
+    IrrigationType? irrigationType,
+    String? plantId,
+    List<int>? sensorIds,
+    List<int>? pumpIds,
   });
 
   /// Deletes the zone. The backend stops the zone's pumps first.
   Future<Result<String>> deleteZone(int zoneId);
 
-  /// Creates the plant, then puts it into the zone together with the area (m²).
-  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2});
+  // ---- devices, sensors and pumps (user API key only)
+
+  Future<Result<List<DeviceInfo>>> getDevices();
+  Future<Result<List<SensorInfo>>> getSensors();
+  Future<Result<List<PumpInfo>>> getPumps();
+
+  /// Registers a device. The returned secret is shown once and never again.
+  Future<Result<NewDevice>> createDevice(String name);
+  Future<Result<DeviceInfo>> renameDevice(String deviceId, String name);
+
+  /// Deletes the device with its sensors and pumps. Running pumps are stopped first.
+  Future<Result<String>> deleteDevice(String deviceId);
+  Future<Result<SensorInfo>> createSensor({required String deviceId, required String name, required SensorKind kind});
+  Future<Result<SensorInfo>> updateSensor(int sensorId, {String? name, SensorKind? kind});
+  Future<Result<void>> deleteSensor(int sensorId);
+  Future<Result<PumpInfo>> createPump({
+    required String deviceId,
+    required String name,
+    required PumpType kind,
+    required double flowLpm,
+  });
+  Future<Result<PumpInfo>> updatePump(int pumpId, {String? name, double? flowLpm});
+
+  /// Deletes the pump. The backend stops it first.
+  Future<Result<void>> deletePump(int pumpId);
 
   void dispose();
 }
@@ -140,8 +178,8 @@ class ApiService implements IrrigationApi {
 
   /// The backend starts with no plants and offers three templates. The app lists
   /// the user's plants first, then the templates that have not been used yet, so
-  /// every one of them can be set as the active plant (the backend creates the
-  /// plant from the template on selection).
+  /// every one of them can be picked for a zone (the backend creates the plant
+  /// from the template on first use).
   @override
   Future<Result<List<Plant>>> getPlants() async {
     final own = _parseList(await _http.get('/api/plants'), Plant.fromJson);
@@ -154,14 +192,12 @@ class ApiService implements IrrigationApi {
   }
 
   @override
-  Future<Result<CommandResult>> setActivePlant(String plantId) async => _parse(
-        await _http.post('/api/plants/active', body: {'plant_id': plantId}),
-        CommandResult.fromJson,
-      );
+  Future<Result<Plant>> createPlant(NewPlant plant) async =>
+      _parse(await _http.post('/api/plants', body: plant.toJson()), Plant.fromJson);
 
   @override
-  Future<Result<WeeklyStats>> getStats(StatsRange range) async => _parse(
-        await _http.get('/api/stats', query: {'range': range.apiName}),
+  Future<Result<WeeklyStats>> getStats(StatsRange range, {int? zoneId}) async => _parse(
+        await _http.get('/api/stats', query: {'range': range.apiName, if (zoneId != null) 'zone_id': '$zoneId'}),
         WeeklyStats.fromJson,
       );
 
@@ -227,19 +263,11 @@ class ApiService implements IrrigationApi {
       _parse(await _http.get('/api/summary', query: {'range': range.apiName}), ZonesSummary.fromJson);
 
   @override
-  Future<Result<List<HardwareItem>>> getHardware() async {
-    final sensors = _parseList(await _http.get('/api/sensors'), HardwareItem.sensor);
-    final pumps = _parseList(await _http.get('/api/pumps'), HardwareItem.pump);
-    if (sensors case Failure(:final error)) return Result.failure(error);
-    if (pumps case Failure(:final error)) return Result.failure(error);
-    return Result.success([...sensors.valueOrNull!, ...pumps.valueOrNull!]);
-  }
-
-  @override
   Future<Result<Zone>> createZone({
     required String name,
     required double areaM2,
     required IrrigationType irrigationType,
+    String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
   }) async =>
@@ -248,8 +276,31 @@ class ApiService implements IrrigationApi {
           'name': name,
           'area_m2': areaM2,
           'irrigation_type': irrigationType.apiName,
+          'plant_id': ?plantId,
           'sensor_ids': sensorIds,
           'pump_ids': pumpIds,
+        }),
+        Zone.fromJson,
+      );
+
+  @override
+  Future<Result<Zone>> updateZone(
+    int zoneId, {
+    String? name,
+    double? areaM2,
+    IrrigationType? irrigationType,
+    String? plantId,
+    List<int>? sensorIds,
+    List<int>? pumpIds,
+  }) async =>
+      _parse(
+        await _http.patch('/api/zones/$zoneId', body: {
+          'name': ?name,
+          'area_m2': ?areaM2,
+          'irrigation_type': ?irrigationType?.apiName,
+          'plant_id': ?plantId,
+          'sensor_ids': ?sensorIds,
+          'pump_ids': ?pumpIds,
         }),
         Zone.fromJson,
       );
@@ -261,16 +312,76 @@ class ApiService implements IrrigationApi {
   }
 
   @override
-  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2}) async {
-    final created = await _http.post('/api/plants', body: plant.toJson());
-    if (created case Failure(:final error)) return Result.failure(error);
-    final plantId = asString(asMap(created.valueOrNull)['id']);
-    if (plantId.isEmpty) return Result.failure(AppException.invalidResponse());
-    return _parse(
-      await _http.patch('/api/zones/$zoneId', body: {'plant_id': plantId, 'area_m2': areaM2}),
-      Zone.fromJson,
-    );
+  Future<Result<List<DeviceInfo>>> getDevices() async =>
+      _parseList(await _http.get('/api/devices'), DeviceInfo.fromJson);
+
+  @override
+  Future<Result<List<SensorInfo>>> getSensors() async =>
+      _parseList(await _http.get('/api/sensors'), SensorInfo.fromJson);
+
+  @override
+  Future<Result<List<PumpInfo>>> getPumps() async => _parseList(await _http.get('/api/pumps'), PumpInfo.fromJson);
+
+  @override
+  Future<Result<NewDevice>> createDevice(String name) async =>
+      _parse(await _http.post('/api/devices', body: {'name': name, 'simulated': false}), NewDevice.fromJson);
+
+  @override
+  Future<Result<DeviceInfo>> renameDevice(String deviceId, String name) async =>
+      _parse(await _http.patch('/api/devices/$deviceId', body: {'name': name}), DeviceInfo.fromJson);
+
+  @override
+  Future<Result<String>> deleteDevice(String deviceId) async {
+    final raw = await _http.delete('/api/devices/$deviceId');
+    return _parse(raw, (json) => asString(json['message_ar'], 'تم حذف الجهاز.'));
   }
+
+  @override
+  Future<Result<SensorInfo>> createSensor({
+    required String deviceId,
+    required String name,
+    required SensorKind kind,
+  }) async =>
+      _parse(
+        await _http.post('/api/sensors', body: {'device_id': deviceId, 'name': name, 'kind': kind.apiName}),
+        SensorInfo.fromJson,
+      );
+
+  @override
+  Future<Result<SensorInfo>> updateSensor(int sensorId, {String? name, SensorKind? kind}) async => _parse(
+        await _http.patch('/api/sensors/$sensorId', body: {'name': ?name, 'kind': ?kind?.apiName}),
+        SensorInfo.fromJson,
+      );
+
+  @override
+  Future<Result<void>> deleteSensor(int sensorId) async =>
+      (await _http.delete('/api/sensors/$sensorId')).map((_) {});
+
+  @override
+  Future<Result<PumpInfo>> createPump({
+    required String deviceId,
+    required String name,
+    required PumpType kind,
+    required double flowLpm,
+  }) async =>
+      _parse(
+        await _http.post('/api/pumps', body: {
+          'device_id': deviceId,
+          'name': name,
+          'kind': kind.apiName,
+          'flow_lpm': flowLpm,
+        }),
+        PumpInfo.fromJson,
+      );
+
+  @override
+  Future<Result<PumpInfo>> updatePump(int pumpId, {String? name, double? flowLpm}) async => _parse(
+        await _http.patch('/api/pumps/$pumpId', body: {'name': ?name, 'flow_lpm': ?flowLpm}),
+        PumpInfo.fromJson,
+      );
+
+  @override
+  Future<Result<void>> deletePump(int pumpId) async => (await _http.delete('/api/pumps/$pumpId')).map((_) {});
 
   @override
   void dispose() => _http.close();

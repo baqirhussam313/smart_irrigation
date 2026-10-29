@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -153,6 +153,12 @@ CREATE TABLE daily_stats (
 """
 
 
+# What a sensor measures: moisture, npk, temperature or water_level (validated by the API models).
+MIGRATION_V2 = """
+ALTER TABLE sensors ADD COLUMN kind TEXT NOT NULL DEFAULT 'moisture';
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -175,7 +181,10 @@ class Database:
             if version > SCHEMA_VERSION:
                 raise RuntimeError("database was created by a newer version of the backend")
             if version == 0:
-                self._conn.executescript("BEGIN;" + SCHEMA_V1 + f"PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+                self._conn.executescript("BEGIN;" + SCHEMA_V1 + "PRAGMA user_version = 1; COMMIT;")
+                version = 1
+            if version == 1:
+                self._conn.executescript("BEGIN;" + MIGRATION_V2 + "PRAGMA user_version = 2; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

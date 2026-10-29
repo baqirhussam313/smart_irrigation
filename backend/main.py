@@ -32,6 +32,7 @@ from models import (
     DeviceCreate,
     DeviceCreated,
     DeviceInfo,
+    DeviceUpdate,
     HealthResponse,
     IngestResult,
     ModeRequest,
@@ -51,6 +52,7 @@ from models import (
     SensorInfo,
     SensorReading,
     SensorReadingIn,
+    SensorUpdate,
     StatsRange,
     StopRequest,
     StatsResponse,
@@ -408,6 +410,20 @@ def create_app(
     @api.get("/devices", response_model=list[DeviceInfo])
     def list_devices() -> list[dict]:
         return controller.list_devices()
+
+    @api.patch("/devices/{device_id}", response_model=DeviceInfo)
+    def rename_device(
+        body: DeviceUpdate, request: Request, device_id: str = Path(pattern=r"^[A-Za-z0-9_\-]{1,64}$")
+    ) -> dict:
+        return controller.update_device(device_id, body.name, "admin", client_ip(request))
+
+    @api.delete("/devices/{device_id}")
+    def delete_device(request: Request, device_id: str = Path(pattern=r"^[A-Za-z0-9_\-]{1,64}$")) -> dict:
+        return controller.delete_device(device_id, "admin", client_ip(request))
+
+    @api.patch("/sensors/{sensor_id}", response_model=SensorInfo)
+    def update_sensor(body: SensorUpdate, request: Request, sensor_id: int = Path(ge=1)) -> dict:
+        return controller.update_sensor(sensor_id, body, "admin", client_ip(request))
 
     @api.post("/sensors", response_model=SensorInfo, status_code=201)
     def create_sensor(body: SensorCreate, request: Request) -> dict:

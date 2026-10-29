@@ -87,7 +87,7 @@ class ApiHttpClient {
     final headers = await _headers();
     return switch (headers) {
       Failure(:final error) => Result.failure(error),
-      Success(:final value) => _send(() => _client.delete(_uri(path), headers: value)),
+      Success(:final value) => _send(() => _client.delete(_uri(path), headers: value), allowEmpty: true),
     };
   }
 
@@ -118,7 +118,7 @@ class ApiHttpClient {
     });
   }
 
-  Future<Result<dynamic>> _send(Future<http.Response> Function() call) async {
+  Future<Result<dynamic>> _send(Future<http.Response> Function() call, {bool allowEmpty = false}) async {
     final http.Response response;
     try {
       response = await call().timeout(_timeout);
@@ -144,7 +144,12 @@ class ApiHttpClient {
       }
     }
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      if (decoded == null) return Result.failure(AppException.invalidResponse());
+      if (decoded == null) {
+        // A 204 answer to DELETE has no body.
+        return allowEmpty && response.bodyBytes.isEmpty
+            ? Result.success(const <String, dynamic>{})
+            : Result.failure(AppException.invalidResponse());
+      }
       return Result.success(decoded);
     }
     return Result.failure(AppException.fromResponse(response.statusCode, decoded));

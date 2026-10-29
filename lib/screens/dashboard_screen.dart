@@ -2,23 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
-import '../models/plant.dart';
 import '../providers/dashboard_provider.dart';
-import '../providers/plants_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/anomaly_banner.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/connection_status_chip.dart';
 import '../widgets/glow_card.dart';
-import '../widgets/moisture_gauge.dart';
 import '../widgets/notifications_sheet.dart';
-import '../widgets/npk_badge.dart';
 import '../widgets/water_saved_card.dart';
 import '../widgets/weather_card.dart';
 import '../widgets/zone_control_section.dart';
 
-/// الرئيسية — live monitoring and control.
+/// الرئيسية — one compact card per zone, the global emergency stop and the weather.
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
 
@@ -31,16 +27,9 @@ class DashboardScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final dashboard = context.watch<DashboardProvider>();
     final mock = context.select<SettingsProvider, bool>((s) => s.mockMode);
-    final plants = context.watch<PlantsProvider>().plants;
-    final mainZoneName = context.select<ZonesProvider, String?>((z) => z.zones.isEmpty ? null : z.zones.first.name);
     final status = dashboard.status;
-    final reading = dashboard.reading;
-    Plant? plant;
-    for (final p in plants) {
-      if (p.id == status?.activePlantId) plant = p;
-    }
     final textTheme = Theme.of(context).textTheme;
-    final anyRunning = dashboard.zones.any((z) => z.status.pumps.any((p) => p.running));
+    final zoneCount = dashboard.zones.length;
 
     return RefreshIndicator(
       color: AppColors.accent,
@@ -59,10 +48,7 @@ class DashboardScreen extends StatelessWidget {
                   children: [
                     Text('نظام الري الذكي', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                     Text(
-                      [
-                        ?mainZoneName,
-                        plant == null ? 'المستدام' : 'النبات النشط: ${plant.nameAr}',
-                      ].join(' · '),
+                      zoneCount == 0 ? 'المستدام' : 'المستدام · $zoneCount ${zoneCount == 1 ? 'مجموعة' : 'مجموعات'}',
                       style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
                     ),
                   ],
@@ -89,49 +75,13 @@ class DashboardScreen extends StatelessWidget {
             AnomalyBanner(alerts: dashboard.activeAlerts, onTap: () => showNotificationsSheet(context)),
           ],
           const SizedBox(height: 16),
-          GlowCard(
-            active: anyRunning,
-            child: Column(
-              children: [
-                MoistureGauge(
-                  moisture: reading?.moisture,
-                  minimum: plant?.moistureMin,
-                  target: plant?.moistureTarget,
-                ),
-                const SizedBox(height: 12),
-                NpkRow(
-                  n: reading?.nitrogen,
-                  p: reading?.phosphorus,
-                  k: reading?.potassium,
-                  needN: plant?.nitrogen,
-                  needP: plant?.phosphorus,
-                  needK: plant?.potassium,
-                ),
-                if (reading != null) ...[
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      if (reading.soilTemperature != null)
-                        _miniStat(context, Icons.thermostat_rounded, 'حرارة التربة ${reading.soilTemperature!.toStringAsFixed(1)}°'),
-                      if (reading.reservoirLevel != null)
-                        _miniStat(context, Icons.propane_tank_rounded, 'الخزان ${reading.reservoirLevel!.round()}%'),
-                      if (reading.battery != null)
-                        _miniStat(context, Icons.battery_std_rounded, 'البطارية ${reading.battery!.round()}%'),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
           WaterSavedCard(
-            liters: status?.waterSavedLiters,
+            liters: dashboard.zones.isEmpty ? null : dashboard.totalWaterSavedLiters,
             baselineDailyLiters: status?.baselineDailyLiters ?? 240,
+            caption: 'آخر 7 أيام · كل المجموعات',
           ),
           const SizedBox(height: 20),
+          const SectionTitle('حالة المجموعات', icon: Icons.grid_view_rounded),
           const ZoneControlSection(),
           SizedBox(
             width: double.infinity,
@@ -152,13 +102,4 @@ class DashboardScreen extends StatelessWidget {
       ),
     );
   }
-
-  Widget _miniStat(BuildContext context, IconData icon, String text) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: AppColors.textMuted),
-          const SizedBox(width: 4),
-          Text(text, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: AppColors.textSecondary)),
-        ],
-      );
 }

@@ -28,6 +28,7 @@ class DashboardProvider extends ChangeNotifier {
   WeatherInfo? _weather;
   List<Alert> _alerts = const [];
   List<ZoneOverview> _zones = const [];
+  double _totalSaved = 0;
   AppException? _error;
   bool _loading = false;
   bool _refreshing = false;
@@ -47,6 +48,9 @@ class DashboardProvider extends ChangeNotifier {
   List<Alert> get alerts => _alerts;
   List<Alert> get activeAlerts => _alerts.where((a) => a.active).toList();
   List<ZoneOverview> get zones => _zones;
+
+  /// Water saved by every zone over the last 7 days.
+  double get totalWaterSavedLiters => _totalSaved;
   ZoneOverview? zoneOverview(int zoneId) {
     for (final z in _zones) {
       if (z.zone.id == zoneId) return z;
@@ -85,6 +89,7 @@ class DashboardProvider extends ChangeNotifier {
     _weather = null;
     _alerts = const [];
     _zones = const [];
+    _totalSaved = 0;
     _error = null;
     _notifiedAlertIds.clear();
     _alertsPrimed = false;
@@ -115,6 +120,7 @@ class DashboardProvider extends ChangeNotifier {
           _reading = value.reading;
           _weather = value.weather;
           _zones = value.zones;
+          _totalSaved = value.totalWaterSavedLiters;
           _handleAlerts(value.alerts);
           _error = null;
         case Failure(:final error):

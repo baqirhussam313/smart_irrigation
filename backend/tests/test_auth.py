@@ -200,3 +200,23 @@ def test_unauthenticated_flood_does_not_use_up_the_key_budget(make_client):
         c.get("/health")
     assert c.get("/health").status_code == 429
     assert c.get("/api/status", headers=ADMIN).status_code == 200
+
+
+def test_flutter_web_origins_on_port_8080_are_allowed_and_others_are_not(client):
+    def preflight(origin: str):
+        return client.options(
+            "/api/status",
+            headers={"Origin": origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-api-key"},
+        )
+
+    for origin in ("http://localhost:8080", "http://127.0.0.1:8080"):
+        assert preflight(origin).headers.get("access-control-allow-origin") == origin
+    for origin in ("http://localhost:61499", "http://evil.example", "http://localhost:8080.evil.example"):
+        assert preflight(origin).headers.get("access-control-allow-origin") is None
+
+
+def test_default_cors_origins_never_include_a_wildcard():
+    from config import Settings
+
+    settings = Settings.from_env(env_file=None)
+    assert "*" not in settings.cors_origins

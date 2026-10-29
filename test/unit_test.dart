@@ -80,7 +80,7 @@ void main() {
           ApiHttpClient(baseUrl: () => 'http://10.0.2.2:8000', apiKey: () async => key, client: client),
         );
 
-    test('zones: create, add plant with area, delete use the right routes and bodies', () async {
+    test('zones: create, edit with a plant, delete use the right routes and bodies', () async {
       final calls = <String>[];
       final bodies = <String, Object?>{};
       final api = build(MockClient((request) async {
@@ -99,7 +99,16 @@ void main() {
             };
         final body = switch (key) {
           'POST /api/zones' => zone(null, 0),
-          'POST /api/plants' => {'id': 'p_abc'},
+          'POST /api/plants' => {
+              'id': 'p_abc',
+              'name_ar': 'نخيل',
+              'moisture_min': 30,
+              'moisture_target': 60,
+              'nitrogen': 40,
+              'phosphorus': 25,
+              'potassium': 35,
+              'kc': 0.9,
+            },
           'PATCH /api/zones/7' => zone('p_abc', 120),
           'DELETE /api/zones/7' => {'ok': true, 'message_ar': 'تم حذف المجموعة وإيقاف مضخاتها.'},
           _ => <String, dynamic>{},
@@ -111,13 +120,22 @@ void main() {
       final created = await api.createZone(
           name: 'ب', areaM2: 0, irrigationType: IrrigationType.drip, sensorIds: [1], pumpIds: [2, 3]);
       expect(created.valueOrNull?.pumpCount, 2);
+      expect(bodies['POST /api/zones'], {
+        'name': 'ب',
+        'area_m2': 0,
+        'irrigation_type': 'drip',
+        'sensor_ids': [1],
+        'pump_ids': [2, 3],
+      });
       final plant = const NewPlant(
           nameAr: 'نخيل', kc: 0.9, moistureMin: 30, moistureTarget: 60, nitrogen: 40, phosphorus: 25, potassium: 35);
-      final updated = await api.addPlantToZone(7, plant, areaM2: 120);
+      final madePlant = await api.createPlant(plant);
+      expect(madePlant.valueOrNull?.id, 'p_abc');
+      final updated = await api.updateZone(7, areaM2: 120, plantId: 'p_abc', sensorIds: [1]);
       expect(updated.valueOrNull?.areaM2, 120);
       expect(updated.valueOrNull?.plantId, 'p_abc');
       expect((bodies['POST /api/plants'] as Map)['kc'], 0.9);
-      expect(bodies['PATCH /api/zones/7'], {'plant_id': 'p_abc', 'area_m2': 120});
+      expect(bodies['PATCH /api/zones/7'], {'area_m2': 120, 'plant_id': 'p_abc', 'sensor_ids': [1]});
       final deleted = await api.deleteZone(7);
       expect(deleted.valueOrNull, contains('حذف'));
       expect(calls, ['POST /api/zones', 'POST /api/plants', 'PATCH /api/zones/7', 'DELETE /api/zones/7']);
@@ -157,7 +175,7 @@ void main() {
     });
 
     test('lists the user plants first, then templates that are not used yet', () async {
-      Map<String, Object?> plant(String id, String name, {bool active = false}) => {
+      Map<String, Object?> plant(String id, String name, {double? kc}) => {
             'id': id,
             'name_ar': name,
             'name_en': '',
@@ -168,18 +186,18 @@ void main() {
             'phosphorus': 20,
             'potassium': 30,
             'description_ar': '',
-            'active': active,
+            'kc': kc,
           };
       final api = build(MockClient((request) async {
         final body = request.url.path == '/api/plants'
-            ? [plant('bermuda', 'ثيل', active: true)]
+            ? [plant('bermuda', 'ثيل', kc: 0.8)]
             : [plant('bermuda', 'ثيل'), plant('jasmine', 'ياس'), plant('damask_rose', 'ورد جوري')];
         return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
       }));
       final plants = (await api.getPlants()).valueOrNull!;
       expect(plants.map((p) => p.id), ['bermuda', 'jasmine', 'damask_rose']);
-      expect(plants.first.active, isTrue);
-      expect(plants.skip(1).any((p) => p.active), isFalse);
+      expect(plants.first.kc, 0.8);
+      expect(plants.skip(1).every((p) => p.kc == null), isTrue);
     });
 
     test('returns a refusal with the Arabic reason on 409', () async {

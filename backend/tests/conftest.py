@@ -35,7 +35,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         api_key=API_KEY,
         device_token=DEVICE_TOKEN,
         device_mode="real",
-        cors_origins=("http://localhost:8080",),
+        cors_origins=("http://localhost:8080", "http://127.0.0.1:8080"),
         rate_limit="1000/minute",
         log_file=tmp_path / "logs" / "control.log",
         db_file=tmp_path / "data" / "irrigation.db",

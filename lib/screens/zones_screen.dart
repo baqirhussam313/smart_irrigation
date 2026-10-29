@@ -10,9 +10,8 @@ import '../widgets/app_snackbar.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/zone_card.dart';
-import '../widgets/zone_controls.dart';
-import 'add_plant_screen.dart';
 import 'add_zone_screen.dart';
+import 'zone_detail_screen.dart';
 
 /// المجموعات — every zone with its plant and weekly statistics.
 class ZonesScreen extends StatelessWidget {
@@ -38,12 +37,12 @@ class ZonesScreen extends StatelessWidget {
     if (result.isSuccess) context.read<DashboardProvider>().refresh();
   }
 
-  Future<void> _addPlant(BuildContext context, Zone zone) async {
-    final added = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => AddPlantScreen(zone: zone)),
+  Future<void> _edit(BuildContext context, Zone zone) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => AddZoneScreen(zone: zone)),
     );
-    if (added == true && context.mounted) {
-      context.read<PlantsProvider>().load();
+    if (saved == true && context.mounted) {
+      context.read<ZonesProvider>().load();
       context.read<DashboardProvider>().refresh();
     }
   }
@@ -52,7 +51,6 @@ class ZonesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final provider = context.watch<ZonesProvider>();
     final plants = context.watch<PlantsProvider>().plants;
-    final dashboard = context.watch<DashboardProvider>();
     final textTheme = Theme.of(context).textTheme;
     String? plantName(String? id) {
       for (final p in plants) {
@@ -89,7 +87,7 @@ class ZonesScreen extends StatelessWidget {
             ],
           ),
           Text(
-            'كل مجموعة لها نبات وحساسات ومضخات وإحصائيات وتنبيهات مستقلة.',
+            'كل مجموعة لها نباتها وحساساتها ومضخاتها وإحصائياتها وتنبيهاتها. اضغط على مجموعة لعرض تفاصيلها.',
             style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
           ),
           const SizedBox(height: 16),
@@ -121,10 +119,10 @@ class ZonesScreen extends StatelessWidget {
                 plantName: plantName(zone.plantId),
                 summary: provider.summaryOf(zone.id),
                 deleting: provider.isDeleting(zone.id),
-                controls: dashboard.zoneOverview(zone.id) == null
-                    ? null
-                    : ZoneControls(overview: dashboard.zoneOverview(zone.id)!),
-                onAddPlant: () => _addPlant(context, zone),
+                onOpen: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => ZoneDetailScreen(zoneId: zone.id)),
+                ),
+                onEdit: () => _edit(context, zone),
                 onDelete: () => _delete(context, zone),
               ),
               const SizedBox(height: 12),

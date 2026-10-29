@@ -3,19 +3,18 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../core/app_exception.dart';
+import '../core/result.dart';
 import '../core/validators.dart';
 import '../models/plant.dart';
 import '../models/zone.dart';
 import '../providers/plants_provider.dart';
-import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
 
-/// إضافة نبات بالمساحة — a new plant (Kc is required) and the zone area it covers.
+/// نبات جديد — a plant with its Kc (required) and soil needs. Pops with the created [Plant]
+/// so the screen that opened it (the zone form) can select it.
 class AddPlantScreen extends StatefulWidget {
-  const AddPlantScreen({super.key, required this.zone});
-
-  final Zone zone;
+  const AddPlantScreen({super.key});
 
   @override
   State<AddPlantScreen> createState() => _AddPlantScreenState();
@@ -26,7 +25,6 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   final _name = TextEditingController();
   final _kc = TextEditingController();
   final _kcNote = TextEditingController();
-  late final TextEditingController _area;
   final _moistureMin = TextEditingController(text: '30');
   final _moistureTarget = TextEditingController(text: '60');
   final _n = TextEditingController(text: '40');
@@ -35,15 +33,8 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   bool _saving = false;
 
   @override
-  void initState() {
-    super.initState();
-    final area = widget.zone.areaM2;
-    _area = TextEditingController(text: area > 0 ? area.toString() : '');
-  }
-
-  @override
   void dispose() {
-    for (final c in [_name, _kc, _kcNote, _area, _moistureMin, _moistureTarget, _n, _p, _k]) {
+    for (final c in [_name, _kc, _kcNote, _moistureMin, _moistureTarget, _n, _p, _k]) {
       c.dispose();
     }
     super.dispose();
@@ -72,8 +63,7 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
       return;
     }
     setState(() => _saving = true);
-    final result = await context.read<ZonesProvider>().addPlant(
-          widget.zone.id,
+    final result = await context.read<PlantsProvider>().create(
           NewPlant(
             nameAr: _name.text.trim(),
             kc: parseNumber(_kc.text)!,
@@ -84,12 +74,11 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
             phosphorus: parseNumber(_p.text)!,
             potassium: parseNumber(_k.text)!,
           ),
-          areaM2: parseNumber(_area.text)!,
         );
     if (!mounted) return;
     setState(() => _saving = false);
-    AppSnackbar.result(context, result, onSuccess: (zone) => 'تمت إضافة النبات إلى "${zone.name}".');
-    if (result.isSuccess) Navigator.of(context).pop(true);
+    AppSnackbar.result(context, result, onSuccess: (plant) => 'تمت إضافة النبات "${plant.nameAr}".');
+    if (result case Success(:final value)) Navigator.of(context).pop(value);
   }
 
   Widget _number(TextEditingController c, String label, double min, double max, {String? helper}) => TextFormField(
@@ -103,7 +92,7 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   Widget build(BuildContext context) {
     final existing = context.watch<PlantsProvider>().plants;
     return Scaffold(
-      appBar: AppBar(title: Text('نبات جديد لـ ${widget.zone.name}')),
+      appBar: AppBar(title: const Text('نبات جديد')),
       body: SafeArea(
         child: Form(
           key: _formKey,
@@ -129,8 +118,6 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
                 decoration: const InputDecoration(labelText: 'اسم النبات'),
                 validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل اسم النبات.' : null,
               ),
-              _number(_area, 'المساحة (م²)', 0.1, 100000, helper: 'مساحة المنطقة المزروعة، تُستخدم لحساب الاحتياج المائي.'),
-              const SizedBox(height: 8),
               _number(_kc, 'معامل المحصول Kc', 0.05, 1.5, helper: 'مطلوب. لا توجد قيمة افتراضية.'),
               const SizedBox(height: 8),
               TextFormField(

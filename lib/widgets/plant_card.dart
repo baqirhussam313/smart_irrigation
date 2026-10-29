@@ -5,20 +5,20 @@ import '../models/plant.dart';
 import 'glow_card.dart';
 import 'npk_badge.dart';
 
-/// Plant profile card: moisture band, NPK needs and the "set active" action.
+/// Plant profile card: moisture band, NPK needs, Kc and the zones that use the plant.
 class PlantCard extends StatelessWidget {
   const PlantCard({
     super.key,
     required this.plant,
-    required this.onActivate,
-    this.activating = false,
-    this.disabled = false,
+    this.zoneNames = const [],
   });
 
   final Plant plant;
-  final VoidCallback onActivate;
-  final bool activating;
-  final bool disabled;
+
+  /// Names of the zones that use this plant.
+  final List<String> zoneNames;
+
+  bool get inUse => zoneNames.isNotEmpty;
 
   static IconData iconFor(String id) => switch (id) {
         'bermuda' => Icons.grass_rounded,
@@ -31,7 +31,7 @@ class PlantCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     return GlowCard(
-      active: plant.active,
+      active: inUse,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -42,7 +42,7 @@ class PlantCard extends StatelessWidget {
                 height: 52,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: AppColors.accent.withValues(alpha: plant.active ? 0.18 : 0.08),
+                  color: AppColors.accent.withValues(alpha: inUse ? 0.18 : 0.08),
                 ),
                 child: Icon(iconFor(plant.id), color: AppColors.accent, size: 28),
               ),
@@ -59,24 +59,6 @@ class PlantCard extends StatelessWidget {
                   ],
                 ),
               ),
-              if (plant.active)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: AppColors.accent,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: AppDecorations.glow(),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.check_rounded, size: 14, color: AppColors.onAccent),
-                      SizedBox(width: 4),
-                      Text('النبات النشط',
-                          style: TextStyle(color: AppColors.onAccent, fontWeight: FontWeight.w700, fontSize: 12)),
-                    ],
-                  ),
-                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -101,19 +83,29 @@ class PlantCard extends StatelessWidget {
               NpkBadge(symbol: 'K', labelAr: 'بوتاسيوم', value: null, need: plant.potassium),
             ],
           ),
-          if (!plant.active) ...[
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: activating || disabled ? null : onActivate,
-                icon: activating
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.task_alt_rounded),
-                label: const Text('تعيين كنبات نشط'),
+          const SizedBox(height: 10),
+          Text(
+            plant.kc == null ? 'معامل Kc: غير محدد' : 'معامل Kc: ${plant.kc}',
+            style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.grid_view_rounded,
+                size: 18,
+                color: inUse ? AppColors.accent : AppColors.textMuted,
               ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  inUse ? 'المجموعات: ${zoneNames.join('، ')}' : 'غير مستخدم في أي مجموعة',
+                  style: textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

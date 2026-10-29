@@ -5,6 +5,8 @@
 so the two numbers can never disagree:
 
     saved = fixed schedule volume - actual volume    (per day, never below zero)
+
+The totals cover the last 7 days (a week, today included) for both ranges.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from rules import FERTILIZER_NPK_G_PER_L, PlantProfile
 WEEKDAYS_AR = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
 DAILY_POINTS = 7
 WEEKLY_POINTS = 8
+WEEK_DAYS = 7  # the headline totals always cover the last 7 days
 SOIL_NO_PLANT_LABEL = "اختر نباتاً للمنطقة لتقييم جودة التربة"
 
 
@@ -72,14 +75,27 @@ def _baseline_for(day: date, today: date, fraction: float, baseline: float) -> f
     return baseline
 
 
-def generate_history(today: date, rng: random.Random, days: int = 7 * WEEKLY_POINTS) -> dict[date, DayStats]:
-    """Plausible demo history for mock mode. Volumes are flagged as estimated."""
+def _day_baseline(d: date, today: date, fraction: float, baseline: float, since: date | None, recorded: bool) -> float:
+    """The fixed schedule's volume for one day. A day before the zone existed, with no data, has no schedule."""
+    if since is not None and d < since and not recorded:
+        return 0.0
+    return _baseline_for(d, today, fraction, baseline)
+
+
+def generate_history(
+    today: date,
+    rng: random.Random,
+    days: int = 7 * WEEKLY_POINTS,
+    water_cap: float = 300.0,
+    fertilizer_cap: float = 3.0,
+) -> dict[date, DayStats]:
+    """Plausible demo history for mock mode. Volumes are flagged as estimated and never exceed the daily pump caps."""
     history: dict[date, DayStats] = {}
     for offset in range(days, 0, -1):
         samples = 24
         history[today - timedelta(days=offset)] = DayStats(
-            water_liters=round(rng.uniform(80, 210), 1),
-            fertilizer_liters=round(rng.uniform(0.5, 2.5), 2) if rng.random() < 0.4 else 0.0,
+            water_liters=min(round(rng.uniform(80, 210), 1), water_cap),
+            fertilizer_liters=min(round(rng.uniform(0.5, 2.5), 2), fertilizer_cap) if rng.random() < 0.4 else 0.0,
             volume_estimated=True,
             moisture_sum=rng.uniform(40, 60) * samples,
             nitrogen_sum=rng.uniform(30, 50) * samples,
@@ -99,10 +115,13 @@ def summarize(
     plant: PlantProfile | None,
     since: date | None = None,
 ) -> dict:
-    """`since` is the first day the zone existed: a day before it with no recorded data has no schedule to save against."""
+    """`points` are the chart bars of the range (7 days or 8 weeks).
+
+    The totals (water, schedule, saved, fertilizer) are always the last 7 days, today included, whatever the
+    range: that is "the week" shown on zone cards, in /api/status and on the statistics screen, so they agree.
+    `since` is the first day the zone existed: a day before it with no recorded data has no schedule to save against.
+    """
     points = []
-    total_water = total_fert = total_baseline = saved = 0.0
-    any_estimated = False
     agg = DayStats()
     for start, end in buckets_for(range_, today):
         water = fert = baseline = 0.0
@@ -110,22 +129,16 @@ def summarize(
         d = start
         while d <= end:
             stats = days.get(d)
-            day_baseline = _baseline_for(d, today, fraction, baseline_daily_liters)
-            if since is not None and d < since and d not in days:
-                day_baseline = 0.0
-            baseline += day_baseline
+            baseline += _day_baseline(d, today, fraction, baseline_daily_liters, since, stats is not None)
             if stats:
                 water += stats.water_liters
                 fert += stats.fertilizer_liters
                 estimated = estimated or (stats.volume_estimated and (stats.water_liters > 0 or stats.fertilizer_liters > 0))
-                saved += max(0.0, day_baseline - stats.water_liters)
                 agg.moisture_sum += stats.moisture_sum
                 agg.nitrogen_sum += stats.nitrogen_sum
                 agg.phosphorus_sum += stats.phosphorus_sum
                 agg.potassium_sum += stats.potassium_sum
                 agg.samples += stats.samples
-            else:
-                saved += day_baseline
             d += timedelta(days=1)
         label = (
             ("اليوم" if start == today else WEEKDAYS_AR[start.weekday()])
@@ -143,10 +156,22 @@ def summarize(
                 "estimated": estimated,
             }
         )
-        total_water += water
-        total_fert += fert
-        total_baseline += baseline
-        any_estimated = any_estimated or estimated
+
+    total_water = total_fert = total_baseline = saved = 0.0
+    any_estimated = False
+    for offset in range(WEEK_DAYS):
+        d = today - timedelta(days=offset)
+        stats = days.get(d)
+        day_baseline = _day_baseline(d, today, fraction, baseline_daily_liters, since, stats is not None)
+        total_baseline += day_baseline
+        used = stats.water_liters if stats else 0.0
+        saved += max(0.0, day_baseline - used)
+        if stats:
+            total_water += stats.water_liters
+            total_fert += stats.fertilizer_liters
+            any_estimated = any_estimated or (
+                stats.volume_estimated and (stats.water_liters > 0 or stats.fertilizer_liters > 0)
+            )
 
     n_g, p_g, k_g = (round(total_fert * c, 1) for c in FERTILIZER_NPK_G_PER_L)
     return {

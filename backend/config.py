@@ -77,7 +77,7 @@ class Settings:
     api_key: str
     device_token: str
     device_mode: DeviceMode = "mock"
-    cors_origins: tuple[str, ...] = ("http://localhost:8080",)
+    cors_origins: tuple[str, ...] = ("http://localhost:8080", "http://127.0.0.1:8080")
     rate_limit: str = "60/minute"  # per IP, for requests without a valid API key
     rate_limit_key: str = "300/minute"  # per API key, for requests with a valid key
     log_file: Path = field(default_factory=lambda: BASE_DIR / "logs" / "control.log")
@@ -126,7 +126,7 @@ class Settings:
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "Settings":
         load_dotenv(env_file or BASE_DIR / ".env", override=False)
-        origins_raw = os.getenv("CORS_ORIGINS", "http://localhost:8080")
+        origins_raw = os.getenv("CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
         origins = tuple(o.strip() for o in origins_raw.split(",") if o.strip())
         seed_raw = os.getenv("SIM_SEED", "").strip()
         return cls(

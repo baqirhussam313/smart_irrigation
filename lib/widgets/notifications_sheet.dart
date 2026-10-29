@@ -110,15 +110,15 @@ List<Widget> _grouped(BuildContext context, List<Alert> alerts) {
         ),
       ),
       for (final alert in byZone[id]!) ...[
-        _AlertTile(alert: alert),
+        AlertTile(alert: alert),
         const SizedBox(height: 10),
       ],
     ],
   ];
 }
 
-class _AlertTile extends StatelessWidget {
-  const _AlertTile({required this.alert});
+class AlertTile extends StatelessWidget {
+  const AlertTile({super.key, required this.alert});
 
   final Alert alert;
 

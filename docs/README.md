@@ -101,6 +101,7 @@ Requirements: Flutter 3.47+ (Dart 3.13), Android SDK for Android builds.
 ```bash
 flutter pub get
 flutter run                  # pick an emulator or a connected phone
+flutter run -d chrome --web-port 8080   # in Chrome: the port must be 8080, the only one CORS allows
 flutter analyze
 flutter test
 ```

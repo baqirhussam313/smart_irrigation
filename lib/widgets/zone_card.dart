@@ -7,28 +7,26 @@ import 'glow_card.dart';
 String formatLiters(double v) =>
     v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
 
-/// One zone: plant, area, hardware counts and the weekly totals.
+/// One zone in the zones list: plant, area, hardware counts and the totals of the last 7 days.
 class ZoneCard extends StatelessWidget {
   const ZoneCard({
     super.key,
     required this.zone,
     required this.plantName,
     required this.summary,
-    required this.onAddPlant,
+    required this.onOpen,
+    required this.onEdit,
     required this.onDelete,
     this.deleting = false,
-    this.controls,
   });
 
   final Zone zone;
   final String? plantName;
   final ZoneSummary? summary;
-  final VoidCallback onAddPlant;
+  final VoidCallback onOpen;
+  final VoidCallback onEdit;
   final VoidCallback onDelete;
   final bool deleting;
-
-  /// This zone's own pump switches and AI toggle (from the home overview), when known.
-  final Widget? controls;
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +34,7 @@ class ZoneCard extends StatelessWidget {
     final muted = textTheme.bodySmall?.copyWith(color: AppColors.textSecondary);
     return GlowCard(
       active: zone.autoMode,
+      onTap: onOpen,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -128,16 +127,11 @@ class ZoneCard extends StatelessWidget {
                 ),
               ),
           ],
-          if (controls != null) ...[const Divider(height: 24), controls!],
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: deleting ? null : onAddPlant,
-            icon: const Icon(Icons.add_circle_outline_rounded),
-            label: Text(
-              plantName == null
-                  ? 'إضافة نبات بالمساحة'
-                  : 'تغيير النبات والمساحة',
-            ),
+            onPressed: deleting ? null : onEdit,
+            icon: const Icon(Icons.edit_rounded),
+            label: const Text('تعديل المجموعة'),
           ),
         ],
       ),

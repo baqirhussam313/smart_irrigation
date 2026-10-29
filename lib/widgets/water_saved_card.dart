@@ -5,9 +5,10 @@ import 'glow_card.dart';
 
 /// Counter of water saved compared with a fixed daily irrigation schedule.
 class WaterSavedCard extends StatelessWidget {
-  const WaterSavedCard({super.key, required this.liters, required this.baselineDailyLiters});
+  const WaterSavedCard({super.key, required this.liters, required this.baselineDailyLiters, this.caption});
 
   final double? liters;
+  final String? caption;
   final double baselineDailyLiters;
 
   String _format(double v) {
@@ -40,6 +41,8 @@ class WaterSavedCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('المياه الموفرة', style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary)),
+                if (caption != null)
+                  Text(caption!, style: textTheme.labelSmall?.copyWith(color: AppColors.textMuted)),
                 const SizedBox(height: 4),
                 TweenAnimationBuilder<double>(
                   tween: Tween(begin: 0, end: liters ?? 0),

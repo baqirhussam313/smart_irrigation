@@ -56,9 +56,11 @@ Rate limit, except `POST /api/pump/stop-all` which is never limited: a request w
 
 ## Water saved
 
-Water saved is calculated once, by the same function for `GET /api/status` and `GET /api/stats`, as `saved = fixed schedule volume − actual volume` (per day, never below zero, summed over the range).
+Water saved is calculated once, by the same function for `GET /api/status` and `GET /api/stats`, as `saved = fixed schedule volume − actual volume` (per day, never below zero, summed over **the last 7 days**).
 
 The fixed schedule is the zone's `baseline_daily_liters` (default 240 L = 2 runs × 10 min × 12 L/min). Days before the zone was created count nothing (no schedule existed yet), unless data was recorded for them. Today counts only the share of the schedule that has already elapsed. `GET /api/status?range=weekly|daily` returns the value for that range (default `weekly`) in `water_saved_liters`, equal to `water_saved_liters` of `GET /api/stats?range=…` for the same zone.
+
+**"The week" is one definition everywhere.** `total_water_liters`, `baseline_liters`, `water_saved_liters` and the `fertilizer` totals of `/api/stats`, `/api/zones/{id}/stats`, `/api/status`, `/api/summary` and `/api/overview` always cover the last 7 days (today included), whichever `range` is asked. `range` only changes the chart `points` (7 days or 8 weeks). So a zone card, the home page and the statistics screen show the same numbers, and a zone's weekly water can never exceed the sum of its water pumps' daily caps × 7.
 
 ## Status and control (`X-API-Key`)
 
@@ -196,7 +198,7 @@ When an input is missing `daily_liters` is `null` and `warnings` lists every pro
 ## Statistics (`X-API-Key`)
 
 ### `GET /api/stats?zone_id=&range=daily|weekly`
-`daily` returns 7 points (one per day), `weekly` returns 8 points (7-day buckets).
+`daily` returns 7 points (one per day), `weekly` returns 8 points (7-day buckets). The totals below are the last 7 days in both cases.
 ```json
 {
   "range": "daily", "zone_id": 1, "unit": "L",
@@ -242,8 +244,14 @@ A default sensor is created with the device. Store `token` on the device; it can
 ### `GET /api/devices`
 Same fields without `token`.
 
+### `PATCH /api/devices/{id}` · `DELETE /api/devices/{id}`
+Rename: `{"name": "..."}`. Delete stops the device's pumps first, then removes its pumps, its sensors (with their readings) and the device; its token stops working. Response `{"ok": true, "message_ar": "...", "pumps_stopped": 1}`. The main device tied to `DEVICE_TOKEN` in `.env` cannot be deleted (`409 device_is_legacy`).
+
 ### `POST /api/sensors` (201) · `GET /api/sensors`
-Body `{"device_id", "name", "zone_id"}` (`zone_id` optional). Returns `{"sensor_id", "device_id", "zone_id", "name", "last_seen"}`.
+Body `{"device_id", "name", "kind", "zone_id"}`. `kind` is `moisture` (default), `npk`, `temperature` or `water_level`; `zone_id` is optional. Returns `{"sensor_id", "device_id", "zone_id", "name", "kind", "last_seen"}`. The kind labels what the sensor measures; devices still send one reading payload to `/api/device/readings`.
+
+### `PATCH /api/sensors/{id}`
+Body: any of `name`, `kind`.
 
 ### `DELETE /api/sensors/{id}` · `DELETE /api/pumps/{id}` (204)
 A pump is stopped before it is removed. A sensor's stored readings are deleted with it. `404` when the id does not exist.

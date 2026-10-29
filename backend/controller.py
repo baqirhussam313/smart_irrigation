@@ -26,7 +26,17 @@ import rules
 from config import Settings
 from db import Database
 from mock_device import MockDevice
-from models import PlantCreate, PlantUpdate, PumpCreate, PumpUpdate, SensorCreate, SensorReadingIn, ZoneCreate, ZoneUpdate
+from models import (
+    PlantCreate,
+    PlantUpdate,
+    PumpCreate,
+    PumpUpdate,
+    SensorCreate,
+    SensorReadingIn,
+    SensorUpdate,
+    ZoneCreate,
+    ZoneUpdate,
+)
 from security import ApiError, AuditLogger, hash_token
 from stats import day_fraction, generate_history, summarize, window_start
 from store import Store, iso, parse_dt
@@ -50,7 +60,7 @@ _KIND_AR = {"water": "مضخة المياه", "fertilizer": "مضخة السما
 ESTIMATED_NOTE_AR = (
     "الأحجام تقديرية لأن معدل تدفق المضخة (flow_lpm) غير مضبوط. أدخل التدفق المقاس في إعدادات المضخة."
 )
-NO_AI_YET_TEXT = "الري التلقائي متوقف. يمكنك تفعيله من الشاشة الرئيسية."
+NO_AI_YET_TEXT = "الري التلقائي متوقف. يمكنك تفعيله من تفاصيل المجموعة."
 
 
 @dataclass(frozen=True)
@@ -116,7 +126,12 @@ class SystemController:
         if self.mock and self.store.meta_get("history_seeded") is None:
             zone = self.store.first_zone()
             if zone is not None and not self.store.has_stats(zone["id"]):
-                self.store.save_days(zone["id"], generate_history(self.safety.local_day(now), self.rng))
+                history = generate_history(
+                    self.safety.local_day(now), self.rng,
+                    water_cap=rules.PUMP_SPECS["water"].daily_cap_liters,
+                    fertilizer_cap=rules.PUMP_SPECS["fertilizer"].daily_cap_liters,
+                )
+                self.store.save_days(zone["id"], history)
             self.store.meta_set("history_seeded", "1")
 
     def _load_pumps(self) -> None:
@@ -910,11 +925,41 @@ class SystemController:
             now = self.clock()
             return [self._device_view(d, now) for d in self.store.list_devices()]
 
+    def update_device(self, device_id: str, name: str, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            if self.store.get_device(device_id) is None:
+                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            self.store.update_device(device_id, name=name)
+            self.audit.log(actor, "device_rename", "ok", ip=ip, params={"device_id": device_id})
+            return self._device_view(self.store.get_device(device_id), self.clock())  # type: ignore[arg-type]
+
+    def delete_device(self, device_id: str, actor: str, ip: str) -> dict:
+        """Stop and remove the device's pumps, then its sensors (with their readings), then the device itself."""
+        with self.lock, self.db.transaction():
+            device = self.store.get_device(device_id)
+            if device is None:
+                raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
+            if device["is_legacy"]:
+                raise ApiError(
+                    409, "device_is_legacy",
+                    "هذا هو الجهاز الرئيسي المرتبط برمز DEVICE_TOKEN في إعدادات الخادم، ولا يمكن حذفه من التطبيق.",
+                )
+            now = self.clock()
+            pumps = self.store.list_pumps(device_id=device_id)
+            for pump in pumps:
+                self._delete_pump_locked(pump["id"], now)
+            for sensor in self.store.list_sensors(device_id=device_id):
+                self.store.delete_sensor(sensor["id"])
+                self.sims.pop(sensor["id"], None)
+            self.store.delete_device(device_id)
+            self.audit.log(actor, "device_delete", "ok", ip=ip, params={"device_id": device_id, "pumps": len(pumps)})
+            return {"ok": True, "message_ar": "تم حذف الجهاز وإيقاف مضخاته.", "pumps_stopped": len(pumps)}
+
     @staticmethod
     def _sensor_view(sensor: dict) -> dict:
         return {
             "sensor_id": sensor["id"], "device_id": sensor["device_id"], "zone_id": sensor["zone_id"],
-            "name": sensor["name"], "last_seen": parse_dt(sensor["last_seen"]),
+            "name": sensor["name"], "kind": sensor["kind"], "last_seen": parse_dt(sensor["last_seen"]),
         }
 
     def create_sensor(self, data: SensorCreate, actor: str, ip: str) -> dict:
@@ -923,8 +968,17 @@ class SystemController:
                 raise ApiError(404, "device_not_found", "الجهاز غير موجود.")
             if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
                 raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
-            sensor_id = self.store.create_sensor(data.device_id, data.name, data.zone_id, self.clock())
+            sensor_id = self.store.create_sensor(data.device_id, data.name, data.zone_id, self.clock(), data.kind)
             self.audit.log(actor, "sensor_create", "ok", ip=ip, params={"sensor_id": sensor_id, "device_id": data.device_id})
+            return self._sensor_view(self.store.get_sensor(sensor_id))  # type: ignore[arg-type]
+
+    def update_sensor(self, sensor_id: int, data: SensorUpdate, actor: str, ip: str) -> dict:
+        with self.lock, self.db.transaction():
+            if self.store.get_sensor(sensor_id) is None:
+                raise ApiError(404, "sensor_not_found", "الحساس غير موجود.")
+            changes = {k: getattr(data, k) for k in data.model_fields_set if getattr(data, k) is not None}
+            self.store.update_sensor(sensor_id, **changes)
+            self.audit.log(actor, "sensor_update", "ok", ip=ip, params={"sensor_id": sensor_id, **changes})
             return self._sensor_view(self.store.get_sensor(sensor_id))  # type: ignore[arg-type]
 
     def delete_sensor(self, sensor_id: int, actor: str, ip: str) -> None:

@@ -9,6 +9,7 @@ import '../providers/settings_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
+import 'devices_screen.dart';
 
 /// الإعدادات — connection, API key, notifications, weather and system actions.
 class SettingsScreen extends StatefulWidget {
@@ -241,6 +242,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        const SectionTitle('الأجهزة', icon: Icons.memory_rounded),
+        GlowCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const DevicesScreen())),
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.developer_board_rounded, color: AppColors.accent),
+            title: const Text('إدارة الأجهزة'),
+            subtitle: Text('إضافة الأجهزة والحساسات والمضخات وتعديلها وحذفها',
+                style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
+            trailing: const Icon(Icons.chevron_left_rounded),
           ),
         ),
         const SizedBox(height: 20),

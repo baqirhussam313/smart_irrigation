@@ -3,18 +3,20 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../providers/plants_provider.dart';
-import '../widgets/app_snackbar.dart';
+import '../providers/zones_provider.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/leaf_scan_card.dart';
 import '../widgets/plant_card.dart';
+import 'add_plant_screen.dart';
 
-/// إدارة النباتات — plant profiles, active plant and the leaf scanner.
+/// إدارة النباتات — plant profiles, the zones that use each one, and the leaf scanner.
 class PlantsScreen extends StatelessWidget {
   const PlantsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<PlantsProvider>();
+    final zones = context.watch<ZonesProvider>();
     final textTheme = Theme.of(context).textTheme;
     return RefreshIndicator(
       color: AppColors.accent,
@@ -23,9 +25,22 @@ class PlantsScreen extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
-          Text('إدارة النباتات', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+          Row(
+            children: [
+              Expanded(
+                child: Text('إدارة النباتات', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AddPlantScreen()));
+                },
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('نبات جديد'),
+              ),
+            ],
+          ),
           Text(
-            'اختر النبات المزروع ليضبط الذكاء الاصطناعي الري والتسميد حسب احتياجه.',
+            'لكل مجموعة نباتها، وتختاره من نموذج المجموعة. هنا ترى المجموعات التي تستخدم كل نبات.',
             style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
           ),
           const SizedBox(height: 16),
@@ -50,12 +65,7 @@ class PlantsScreen extends StatelessWidget {
             for (final plant in provider.plants) ...[
               PlantCard(
                 plant: plant,
-                activating: provider.activating == plant.id,
-                disabled: provider.activating != null,
-                onActivate: () async {
-                  final result = await context.read<PlantsProvider>().setActive(plant.id);
-                  if (context.mounted) AppSnackbar.result(context, result, onSuccess: (r) => r.message);
-                },
+                zoneNames: [for (final z in zones.zonesUsing(plant.id)) z.name],
               ),
               const SizedBox(height: 12),
             ],

@@ -13,6 +13,7 @@ AlertSeverity = Literal["info", "warning", "critical"]
 StatsRange = Literal["daily", "weekly"]
 Scenario = Literal["none", "leak", "pump_failure", "offline", "out_of_range", "low_battery", "rain", "random"]
 IrrigationType = Literal["drip", "sprinkler", "surface"]
+SensorKind = Literal["moisture", "npk", "temperature", "water_level"]
 
 # Physical limits of the sensors used in the project (capacitive moisture + RS485 NPK probe).
 MOISTURE_MIN, MOISTURE_MAX = 0.0, 100.0
@@ -86,10 +87,20 @@ class DeviceCreate(StrictModel):
     simulated: bool | None = Field(default=None, description="Mock mode only; defaults to true there")
 
 
+class DeviceUpdate(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
 class SensorCreate(StrictModel):
     device_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
     name: str = Field(min_length=1, max_length=80)
+    kind: SensorKind = "moisture"
     zone_id: int | None = Field(default=None, ge=1)
+
+
+class SensorUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    kind: SensorKind | None = None
 
 
 class PumpCreate(StrictModel):
@@ -440,6 +451,7 @@ class SensorInfo(BaseModel):
     device_id: str
     zone_id: int | None
     name: str
+    kind: SensorKind = "moisture"
     last_seen: datetime | None
 
 

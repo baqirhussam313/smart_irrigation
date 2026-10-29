@@ -3,12 +3,13 @@ import 'package:flutter/foundation.dart';
 import '../app/env_config.dart';
 import '../core/app_exception.dart';
 import '../core/result.dart';
-import '../models/irrigation_status.dart';
+import '../models/zone.dart' show NewPlant;
 import '../models/plant.dart';
 import '../models/scan_result.dart';
 import '../services/service_locator.dart';
 
-/// Plant profiles, the active plant and the leaf disease scanner.
+/// Plant profiles (templates and the user's own plants) and the leaf disease scanner.
+/// Each zone picks its own plant; there is no global active plant.
 class PlantsProvider extends ChangeNotifier {
   PlantsProvider(this._locator) {
     _locator.addListener(_onApiChanged);
@@ -19,7 +20,6 @@ class PlantsProvider extends ChangeNotifier {
   List<Plant> _plants = const [];
   bool _loading = false;
   AppException? _error;
-  String? _activating;
   bool _scanning = false;
   ScanResult? _lastScan;
   Uint8List? _lastImage;
@@ -28,14 +28,13 @@ class PlantsProvider extends ChangeNotifier {
   List<Plant> get plants => _plants;
   bool get loading => _loading;
   AppException? get error => _error;
-  String? get activating => _activating;
   bool get scanning => _scanning;
   ScanResult? get lastScan => _lastScan;
   Uint8List? get lastImage => _lastImage;
 
-  Plant? get activePlant {
+  Plant? plantById(String? id) {
     for (final p in _plants) {
-      if (p.active) return p;
+      if (p.id == id) return p;
     }
     return null;
   }
@@ -66,15 +65,10 @@ class PlantsProvider extends ChangeNotifier {
     _notify();
   }
 
-  Future<Result<CommandResult>> setActive(String plantId) async {
-    _activating = plantId;
-    _notify();
-    final result = await _locator.api.setActivePlant(plantId);
-    if (result case Success(:final value)) {
-      _plants = [for (final p in _plants) p.copyWith(active: p.id == value.status.activePlantId)];
-    }
-    _activating = null;
-    _notify();
+  /// Creates a plant (Kc is required) and reloads the list. The caller picks it for a zone.
+  Future<Result<Plant>> create(NewPlant plant) async {
+    final result = await _locator.api.createPlant(plant);
+    if (result.isSuccess) await load();
     return result;
   }
 
@@ -97,7 +91,7 @@ class PlantsProvider extends ChangeNotifier {
     return null;
   }
 
-  Future<Result<ScanResult>> scan(Uint8List bytes) async {
+  Future<Result<ScanResult>> scan(Uint8List bytes, {String? plantId}) async {
     if (bytes.length > EnvConfig.maxUploadBytes) {
       return Result.failure(const AppException(AppErrorType.validation, 'حجم الصورة أكبر من 5 ميغابايت.'));
     }
@@ -113,7 +107,7 @@ class PlantsProvider extends ChangeNotifier {
       bytes,
       filename: type == 'image/png' ? 'leaf.png' : 'leaf.jpg',
       contentType: type,
-      plantId: activePlant?.id,
+      plantId: plantId,
     );
     if (result case Success(:final value)) _lastScan = value;
     _scanning = false;

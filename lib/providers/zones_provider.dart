@@ -6,7 +6,7 @@ import '../models/weekly_stats.dart';
 import '../models/zone.dart';
 import '../services/service_locator.dart';
 
-/// Zones with their per-zone summary, plus create/delete and "add plant" actions.
+/// Zones with their per-zone summary, plus create, edit and delete.
 class ZonesProvider extends ChangeNotifier {
   ZonesProvider(this._locator) {
     _locator.addListener(_onApiChanged);
@@ -16,7 +16,6 @@ class ZonesProvider extends ChangeNotifier {
 
   List<Zone> _zones = const [];
   Map<int, ZoneSummary> _summaries = const {};
-  List<HardwareItem> _hardware = const [];
   bool _loading = false;
   bool _loaded = false;
   AppException? _error;
@@ -27,7 +26,6 @@ class ZonesProvider extends ChangeNotifier {
   bool get loading => _loading;
   bool get loaded => _loaded;
   AppException? get error => _error;
-  List<HardwareItem> get freeHardware => _hardware.where((h) => h.free).toList();
   ZoneSummary? summaryOf(int zoneId) => _summaries[zoneId];
   Zone? zoneById(int? id) {
     for (final z in _zones) {
@@ -35,6 +33,9 @@ class ZonesProvider extends ChangeNotifier {
     }
     return null;
   }
+
+  /// The zones that use [plantId], for the plants screen.
+  List<Zone> zonesUsing(String plantId) => _zones.where((z) => z.plantId == plantId).toList();
 
   bool isDeleting(int zoneId) => _deleting.contains(zoneId);
 
@@ -45,7 +46,6 @@ class ZonesProvider extends ChangeNotifier {
   void _onApiChanged() {
     _zones = const [];
     _summaries = const {};
-    _hardware = const [];
     _loaded = false;
     load();
   }
@@ -56,7 +56,6 @@ class ZonesProvider extends ChangeNotifier {
     final api = _locator.api;
     final zones = await api.getZones();
     final summary = await api.getSummary(StatsRange.weekly);
-    final hardware = await api.getHardware();
     if (_disposed || !identical(api, _locator.api)) return;
     switch (zones) {
       case Success(:final value):
@@ -69,7 +68,6 @@ class ZonesProvider extends ChangeNotifier {
     if (summary case Success(:final value)) {
       _summaries = {for (final z in value.zones) z.zoneId: z};
     }
-    if (hardware case Success(:final value)) _hardware = value;
     _loading = false;
     _notify();
   }
@@ -78,6 +76,7 @@ class ZonesProvider extends ChangeNotifier {
     required String name,
     required double areaM2,
     required IrrigationType irrigationType,
+    String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
   }) async {
@@ -85,6 +84,7 @@ class ZonesProvider extends ChangeNotifier {
       name: name,
       areaM2: areaM2,
       irrigationType: irrigationType,
+      plantId: plantId,
       sensorIds: sensorIds,
       pumpIds: pumpIds,
     );
@@ -92,8 +92,24 @@ class ZonesProvider extends ChangeNotifier {
     return result;
   }
 
-  Future<Result<Zone>> addPlant(int zoneId, NewPlant plant, {required double areaM2}) async {
-    final result = await _locator.api.addPlantToZone(zoneId, plant, areaM2: areaM2);
+  Future<Result<Zone>> update(
+    int zoneId, {
+    String? name,
+    double? areaM2,
+    IrrigationType? irrigationType,
+    String? plantId,
+    List<int>? sensorIds,
+    List<int>? pumpIds,
+  }) async {
+    final result = await _locator.api.updateZone(
+      zoneId,
+      name: name,
+      areaM2: areaM2,
+      irrigationType: irrigationType,
+      plantId: plantId,
+      sensorIds: sensorIds,
+      pumpIds: pumpIds,
+    );
     if (result.isSuccess) await load();
     return result;
   }

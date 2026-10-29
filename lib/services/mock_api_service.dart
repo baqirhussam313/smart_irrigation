@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../core/app_exception.dart';
 import '../core/result.dart';
 import '../models/alert.dart';
+import '../models/device.dart';
 import '../models/device_status.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
@@ -34,8 +36,11 @@ const Map<PumpType, MockPumpSpec> mockPumpSpecs = {
 const double _baselineDailyLiters = 240;
 const double _reservoirMinLevel = 15;
 const double _rainPostpone = 60;
+const int _weekDays = 7; // the totals of cards, status and statistics always cover the last 7 days
 const List<double> _npkGramsPerLiter = [20, 10, 15];
 const List<String> _weekdaysAr = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
+const String _mainDeviceId = 'dev_default';
+const String _noAiYet = 'الري التلقائي متوقف. يمكنك تفعيله من تفاصيل المجموعة.';
 
 class _PumpRuntime {
   bool running = false;
@@ -52,6 +57,7 @@ class _PumpRuntime {
 class _Day {
   double water = 0;
   double fertilizer = 0;
+  bool estimated = false;
   double moistureSum = 0;
   double nSum = 0;
   double pSum = 0;
@@ -59,8 +65,66 @@ class _Day {
   int samples = 0;
 }
 
+class _MDevice {
+  _MDevice(this.id, this.name);
+
+  final String id;
+  String name;
+}
+
+class _MSensor {
+  _MSensor(this.id, this.deviceId, this.name, this.kind, this.zoneId);
+
+  final int id;
+  final String deviceId;
+  String name;
+  SensorKind kind;
+  int? zoneId;
+}
+
+class _MPump {
+  _MPump(this.id, this.deviceId, this.name, this.kind, this.flowLpm, this.zoneId);
+
+  final int id;
+  final String deviceId;
+  String name;
+  final PumpType kind;
+  double? flowLpm;
+  int? zoneId;
+  final _PumpRuntime rt = _PumpRuntime();
+}
+
+class _MZone {
+  _MZone(this.id, this.name, this.createdAt);
+
+  final int id;
+  String name;
+  final DateTime createdAt;
+  String? plantId;
+  double areaM2 = 0;
+  IrrigationType irrigationType = IrrigationType.drip;
+  bool auto = false;
+
+  // This zone's own simulated soil and tank.
+  double moisture = 52;
+  double n = 38;
+  double p = 24;
+  double k = 33;
+  double soilTemp = 24;
+  double reservoir = 85;
+  double battery = 95;
+  int rssi = -58;
+
+  String aiText = _noAiYet;
+  String aiCode = 'auto_off';
+  DateTime? aiAt;
+  final Map<DateTime, _Day> days = {};
+}
+
 /// In-app simulation of the whole backend. Used when "mock mode" is on, so the
-/// app can be demonstrated with no server and no hardware.
+/// app can be demonstrated with no server and no hardware. It has the same
+/// model as the real system: devices own sensors and pumps, zones group them,
+/// every zone has its own plant, soil, AI decision, statistics and alerts.
 class MockApiService implements IrrigationApi {
   MockApiService({
     DateTime Function()? clock,
@@ -69,12 +133,7 @@ class MockApiService implements IrrigationApi {
   })  : _clock = clock ?? DateTime.now,
         _rng = random ?? Random(7) {
     _lastTick = _clock();
-    _seedHistory();
-    _raiseAlert(
-      AlertType.lowBattery,
-      AlertSeverity.warning,
-      'بطارية الجهاز منخفضة (18%). يرجى الشحن أو الاستبدال. (تنبيه تجريبي في وضع المحاكاة)',
-    );
+    _seed();
   }
 
   final DateTime Function() _clock;
@@ -82,42 +141,23 @@ class MockApiService implements IrrigationApi {
   final Duration latency;
 
   late DateTime _lastTick;
-  double _moisture = 52;
-  double _n = 38;
-  double _p = 24;
-  double _k = 33;
-  double _soilTemp = 24;
-  double _reservoir = 85;
-  double _battery = 18;
-  int _rssi = -58;
   DateTime? _rebootUntil;
-
-  bool _auto = false;
   bool _weatherSync = true;
-  String _activePlantId = 'bermuda';
-  String _aiText = 'الري التلقائي متوقف. يمكنك تفعيله من الشاشة الرئيسية.';
-  String _aiCode = 'auto_off';
-  DateTime? _aiAt;
 
-  final Map<PumpType, _PumpRuntime> _pumps = {for (final p in PumpType.values) p: _PumpRuntime()};
-  final Map<DateTime, _Day> _days = {};
+  final Map<String, _MDevice> _devices = {};
+  final Map<int, _MSensor> _sensors = {};
+  final Map<int, _MPump> _pumps = {};
+  final Map<int, _MZone> _zones = {};
+  final Map<String, Plant> _plants = {}; // the user's plants (a used template is copied here)
   final List<Alert> _alerts = [];
-  final Map<int, Zone> _zones = {
-    1: const Zone(
-      id: 1,
-      name: 'الحديقة الرئيسية',
-      plantId: 'bermuda',
-      sensorCount: 1,
-      pumpCount: 2,
-      areaM2: 0,
-      irrigationType: IrrigationType.drip,
-      autoMode: false,
-    ),
-  };
-  int _zoneSeq = 1;
+  int _deviceSeq = 0;
+  int _sensorSeq = 0;
+  int _pumpSeq = 0;
+  int _zoneSeq = 0;
+  int _plantSeq = 0;
   int _alertSeq = 0;
 
-  static const List<Plant> _plants = [
+  static const List<Plant> _templates = [
     Plant(
       id: 'bermuda',
       nameAr: 'ثيل',
@@ -129,7 +169,6 @@ class MockApiService implements IrrigationApi {
       phosphorus: 20,
       potassium: 35,
       descriptionAr: 'عشب متحمل للحرارة والجفاف، يحتاج نيتروجين عالياً للحفاظ على اللون الأخضر.',
-      active: false,
     ),
     Plant(
       id: 'jasmine',
@@ -142,7 +181,6 @@ class MockApiService implements IrrigationApi {
       phosphorus: 30,
       potassium: 40,
       descriptionAr: 'شجيرة عطرية تفضل تربة رطبة جيدة التصريف، ويحتاج الإزهار إلى البوتاسيوم.',
-      active: false,
     ),
     Plant(
       id: 'damask_rose',
@@ -155,27 +193,47 @@ class MockApiService implements IrrigationApi {
       phosphorus: 45,
       potassium: 50,
       descriptionAr: 'ورد عطري يحتاج رطوبة منتظمة وفسفوراً وبوتاسيوم عاليين لتكوين الأزهار.',
-      active: false,
     ),
   ];
-
-  Plant get _plant => _plants.firstWhere((p) => p.id == _activePlantId);
 
   @override
   bool get isMock => true;
 
-  // ---------------------------------------------------------------- simulation
+  // ---------------------------------------------------------------- seed
+
+  /// The same first-run setup as the backend: one main device, one zone with a sensor and both pumps.
+  void _seed() {
+    _devices[_mainDeviceId] = _MDevice(_mainDeviceId, 'الجهاز الرئيسي');
+    final zone = _MZone(++_zoneSeq, 'الحديقة الرئيسية', _clock())
+      ..battery = 18
+      ..plantId = _ensurePlant('bermuda')!.id;
+    _zones[zone.id] = zone;
+    _sensors[++_sensorSeq] = _MSensor(_sensorSeq, _mainDeviceId, 'حساس التربة الرئيسي', SensorKind.moisture, zone.id);
+    _pumps[++_pumpSeq] = _MPump(_pumpSeq, _mainDeviceId, PumpType.water.labelAr, PumpType.water, null, zone.id);
+    _pumps[++_pumpSeq] = _MPump(_pumpSeq, _mainDeviceId, PumpType.fertilizer.labelAr, PumpType.fertilizer, null, zone.id);
+    _seedHistory(zone);
+    _raiseAlert(
+      zone.id,
+      AlertType.lowBattery,
+      AlertSeverity.warning,
+      'بطارية الجهاز منخفضة (18%). يرجى الشحن أو الاستبدال. (تنبيه تجريبي في وضع المحاكاة)',
+    );
+  }
 
   static DateTime _dateOnly(DateTime t) => DateTime(t.year, t.month, t.day);
 
-  _Day _dayStats(DateTime t) => _days.putIfAbsent(_dateOnly(t), _Day.new);
+  _Day _dayStats(_MZone z, DateTime t) => z.days.putIfAbsent(_dateOnly(t), _Day.new);
 
-  void _seedHistory() {
+  /// 56 days of history for the main zone. A day never exceeds the daily caps of the zone's pumps.
+  void _seedHistory(_MZone zone) {
     final today = _dateOnly(_clock());
+    final waterCap = mockPumpSpecs[PumpType.water]!.dailyCapLiters;
+    final fertCap = mockPumpSpecs[PumpType.fertilizer]!.dailyCapLiters;
     for (var i = 56; i >= 1; i--) {
-      final day = _dayStats(today.subtract(Duration(days: i)));
-      day.water = 80 + _rng.nextDouble() * 130;
-      day.fertilizer = _rng.nextDouble() < 0.4 ? 0.5 + _rng.nextDouble() * 2 : 0;
+      final day = _dayStats(zone, today.subtract(Duration(days: i)));
+      day.water = min(80 + _rng.nextDouble() * 130, waterCap);
+      day.fertilizer = _rng.nextDouble() < 0.4 ? min(0.5 + _rng.nextDouble() * 2, fertCap) : 0;
+      day.estimated = true;
       day.samples = 24;
       day.moistureSum = (40 + _rng.nextDouble() * 20) * 24;
       day.nSum = (30 + _rng.nextDouble() * 20) * 24;
@@ -184,7 +242,63 @@ class MockApiService implements IrrigationApi {
     }
   }
 
+  // ---------------------------------------------------------------- lookups
+
+  _MZone? _zoneOrMain(int? zoneId) => zoneId == null ? _zones.values.firstOrNull : _zones[zoneId];
+
+  List<_MSensor> _sensorsOf(int zoneId) => _sensors.values.where((s) => s.zoneId == zoneId).toList();
+
+  List<_MPump> _pumpsOf(int zoneId, [PumpType? kind]) =>
+      _pumps.values.where((p) => p.zoneId == zoneId && (kind == null || p.kind == kind)).toList();
+
+  /// The zone's device: the one of its first sensor, else of its first pump.
+  String? _deviceIdOf(_MZone z) {
+    final sensors = _sensorsOf(z.id);
+    if (sensors.isNotEmpty) return sensors.first.deviceId;
+    final pumps = _pumpsOf(z.id);
+    return pumps.isEmpty ? null : pumps.first.deviceId;
+  }
+
+  Plant? _plantById(String? id) {
+    if (id == null) return null;
+    final own = _plants[id];
+    if (own != null) return own;
+    for (final t in _templates) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  /// A plant of the user, or a template copied into the user's plants on first use (its Kc stays empty).
+  Plant? _ensurePlant(String id) {
+    final existing = _plants[id];
+    if (existing != null) return existing;
+    for (final t in _templates) {
+      if (t.id == id) return _plants[id] = t;
+    }
+    return null;
+  }
+
+  Zone _zoneModel(_MZone z) => Zone(
+        id: z.id,
+        name: z.name,
+        plantId: z.plantId,
+        sensorIds: [for (final s in _sensorsOf(z.id)) s.id],
+        pumpIds: [for (final p in _pumpsOf(z.id)) p.id],
+        areaM2: z.areaM2,
+        irrigationType: z.irrigationType,
+        autoMode: z.auto,
+      );
+
+  // ---------------------------------------------------------------- simulation
+
   bool _online(DateTime now) => _rebootUntil == null || !now.isBefore(_rebootUntil!);
+
+  MockPumpSpec _spec(_MPump p) {
+    final base = mockPumpSpecs[p.kind]!;
+    final flow = p.flowLpm;
+    return flow == null ? base : MockPumpSpec(base.maxRunSeconds, base.cooldownSeconds, flow, base.dailyCapLiters);
+  }
 
   void _rollDay(_PumpRuntime rt, DateTime now) {
     final today = _dateOnly(now);
@@ -194,11 +308,11 @@ class MockApiService implements IrrigationApi {
     }
   }
 
-  double _cooldownRemaining(PumpType pump, DateTime now) {
-    final rt = _pumps[pump]!;
+  double _cooldownRemaining(_MPump pump, DateTime now) {
+    final rt = pump.rt;
     if (rt.running || rt.lastStoppedAt == null) return 0;
     final elapsed = now.difference(rt.lastStoppedAt!).inMilliseconds / 1000;
-    return max(0, mockPumpSpecs[pump]!.cooldownSeconds - elapsed);
+    return max(0, _spec(pump).cooldownSeconds - elapsed);
   }
 
   void _stopRuntime(_PumpRuntime rt, DateTime at, String reason) {
@@ -211,28 +325,40 @@ class MockApiService implements IrrigationApi {
       ..accountedUntil = null;
   }
 
-  Map<PumpType, double> _accountPumps(DateTime now) {
-    final ran = <PumpType, double>{};
-    for (final entry in _pumps.entries) {
-      final rt = entry.value;
-      final spec = mockPumpSpecs[entry.key]!;
+  /// Books the water a running pump moved since the last tick into its zone's day. Returns run seconds per zone.
+  ({Map<int, double> water, Map<int, double> fertilizer}) _accountPumps(DateTime now) {
+    final water = <int, double>{};
+    final fertilizer = <int, double>{};
+    for (final pump in _pumps.values) {
+      final rt = pump.rt;
+      final spec = _spec(pump);
       _rollDay(rt, now);
       if (!rt.running) continue;
       final end = now.isBefore(rt.deadline!) ? now : rt.deadline!;
       final dt = max(0, end.difference(rt.accountedUntil!).inMilliseconds / 1000).toDouble();
-      final liters = spec.flowLitersPerMinute * dt / 60;
-      rt.dailyUsed = min(spec.dailyCapLiters, rt.dailyUsed + liters);
+      // Never book more than what is left of the pump's daily cap, so a zone's week stays under caps x 7.
+      final liters = min(spec.flowLitersPerMinute * dt / 60, max(0.0, spec.dailyCapLiters - rt.dailyUsed));
+      rt.dailyUsed += liters;
       rt.accountedUntil = end;
-      ran[entry.key] = dt;
-      final day = _dayStats(now);
-      if (entry.key == PumpType.water) {
-        day.water += liters;
-      } else {
-        day.fertilizer += liters;
+      final zoneId = pump.zoneId;
+      if (zoneId != null) {
+        final seconds = pump.kind == PumpType.water ? water : fertilizer;
+        seconds[zoneId] = (seconds[zoneId] ?? 0) + dt;
+        final day = _dayStats(_zones[zoneId]!, now);
+        if (pump.kind == PumpType.water) {
+          day.water += liters;
+        } else {
+          day.fertilizer += liters;
+        }
+        if (pump.flowLpm == null) day.estimated = true;
       }
       if (!now.isBefore(rt.deadline!)) _stopRuntime(rt, rt.deadline!, rt.deadlineReason);
     }
-    return ran;
+    return (water: water, fertilizer: fertilizer);
+  }
+
+  void _stopPump(_MPump pump, DateTime now, String reason) {
+    if (pump.rt.running) _stopRuntime(pump.rt, now, reason);
   }
 
   void _advance() {
@@ -240,113 +366,147 @@ class MockApiService implements IrrigationApi {
     final dt = max(0, now.difference(_lastTick).inMilliseconds / 1000).toDouble();
     _lastTick = now;
     final ran = _accountPumps(now);
-    final waterSeconds = ran[PumpType.water] ?? 0;
-    final fertSeconds = ran[PumpType.fertilizer] ?? 0;
 
-    double noise(double amp) => (_rng.nextDouble() * 2 - 1) * amp;
-    final dry = (0.02 + max(0, _soilTemp - 25) * 0.002) * dt;
-    _moisture = (_moisture - dry + 0.3 * waterSeconds + noise(0.25)).clamp(5, 98).toDouble();
-    _reservoir = (_reservoir - 0.06 * waterSeconds + 0.01 * max(0, dt - waterSeconds)).clamp(0, 100).toDouble();
-    _n = (_n - 0.001 * dt + 0.25 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
-    _p = (_p - 0.001 * dt + 0.12 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
-    _k = (_k - 0.001 * dt + 0.18 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
-    _soilTemp = (_soilTemp + noise(0.05)).clamp(15, 42).toDouble();
-    _rssi = (_rssi + _rng.nextInt(5) - 2).clamp(-85, -40);
+    for (final zone in _zones.values) {
+      final waterSeconds = ran.water[zone.id] ?? 0;
+      final fertSeconds = ran.fertilizer[zone.id] ?? 0;
+      double noise(double amp) => (_rng.nextDouble() * 2 - 1) * amp;
+      final dry = (0.02 + max(0, zone.soilTemp - 25) * 0.002) * dt;
+      zone.moisture = (zone.moisture - dry + 0.3 * waterSeconds + noise(0.25)).clamp(5, 98).toDouble();
+      zone.reservoir =
+          (zone.reservoir - 0.06 * waterSeconds + 0.01 * max(0, dt - waterSeconds)).clamp(0, 100).toDouble();
+      zone.n = (zone.n - 0.001 * dt + 0.25 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
+      zone.p = (zone.p - 0.001 * dt + 0.12 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
+      zone.k = (zone.k - 0.001 * dt + 0.18 * fertSeconds + noise(0.3)).clamp(1, 400).toDouble();
+      zone.soilTemp = (zone.soilTemp + noise(0.05)).clamp(15, 42).toDouble();
+      zone.rssi = (zone.rssi + _rng.nextInt(5) - 2).clamp(-85, -40);
 
-    final day = _dayStats(now)
-      ..moistureSum += _moisture
-      ..nSum += _n
-      ..pSum += _p
-      ..kSum += _k
-      ..samples += 1;
-    assert(day.samples > 0);
-
-    if (!_online(now)) {
-      for (final rt in _pumps.values) {
-        if (rt.running) _stopRuntime(rt, now, 'device_offline');
+      // Only a zone with a sensor produces readings (and so soil statistics).
+      if (_sensorsOf(zone.id).isNotEmpty) {
+        _dayStats(zone, now)
+          ..moistureSum += zone.moisture
+          ..nSum += zone.n
+          ..pSum += zone.p
+          ..kSum += zone.k
+          ..samples += 1;
       }
     }
-    if (_auto) _runAi(now);
+
+    if (!_online(now)) {
+      for (final pump in _pumps.values) {
+        _stopPump(pump, now, 'device_offline');
+      }
+    }
+    for (final zone in _zones.values) {
+      if (zone.auto) _runAi(zone, now);
+    }
   }
 
-  void _setAi(String code, String text, DateTime now) {
+  void _setAi(_MZone z, String code, String text, DateTime now) {
     const passive = {'moisture_ok', 'irrigating'};
     if (passive.contains(code) &&
-        !passive.contains(_aiCode) &&
-        _aiAt != null &&
-        now.difference(_aiAt!).inSeconds < 60) {
+        !passive.contains(z.aiCode) &&
+        z.aiAt != null &&
+        now.difference(z.aiAt!).inSeconds < 60) {
       return;
     }
-    if (code != _aiCode || text != _aiText) {
-      _aiCode = code;
-      _aiText = text;
-      _aiAt = now;
+    if (code != z.aiCode || text != z.aiText) {
+      z.aiCode = code;
+      z.aiText = text;
+      z.aiAt = now;
     }
   }
 
-  void _runAi(DateTime now) {
-    final plant = _plant;
+  /// Starts the first pump of [pumps] that may start. Returns null on success, else the first refusal.
+  AppException? _startFirst(List<_MPump> pumps, DateTime now) {
+    AppException? refusal;
+    for (final pump in pumps) {
+      if (pump.rt.running) return null;
+      final check = _checkStart(pump, now);
+      if (check == null) {
+        _start(pump, now);
+        return null;
+      }
+      refusal ??= check;
+    }
+    return refusal;
+  }
+
+  void _runAi(_MZone z, DateTime now) {
+    final plant = _plantById(z.plantId);
+    if (plant == null) {
+      _setAi(z, 'no_plant', 'اختر نباتاً لهذه المجموعة ليعمل الري التلقائي.', now);
+      return;
+    }
+    if (_sensorsOf(z.id).isEmpty) {
+      _setAi(z, 'no_data', 'لا توجد قراءات من حساسات هذه المجموعة بعد.', now);
+      return;
+    }
+    if (!_online(now)) {
+      _setAi(z, 'device_offline', 'الجهاز غير متصل، تم إيقاف الري التلقائي مؤقتاً.', now);
+      return;
+    }
     final weather = _weatherSync ? _mockWeatherData() : null;
     final rain = weather?.rainProbability;
-    final water = _pumps[PumpType.water]!;
-    final fert = _pumps[PumpType.fertilizer]!;
-    if (!_online(now)) {
-      _setAi('device_offline', 'الجهاز غير متصل، تم إيقاف الري التلقائي مؤقتاً.', now);
-      return;
-    }
-    if (water.running) {
-      if (_moisture >= plant.moistureTarget) {
-        _stopRuntime(water, now, 'ai_target_reached');
-        _setAi('target_reached', 'تم الوصول إلى الرطوبة المستهدفة (${_moisture.round()}%)، تم إيقاف الري.', now);
+    final waterPumps = _pumpsOf(z.id, PumpType.water);
+    final fertPumps = _pumpsOf(z.id, PumpType.fertilizer);
+
+    if (waterPumps.any((p) => p.rt.running)) {
+      if (z.moisture >= plant.moistureTarget) {
+        for (final p in waterPumps) {
+          _stopPump(p, now, 'ai_target_reached');
+        }
+        _setAi(z, 'target_reached', 'تم الوصول إلى الرطوبة المستهدفة (${z.moisture.round()}%)، تم إيقاف الري.', now);
       } else {
-        _setAi('irrigating',
-            'جاري الري حتى تصل الرطوبة إلى ${plant.moistureTarget.round()}% (الحالية ${_moisture.round()}%).', now);
+        _setAi(z, 'irrigating',
+            'جاري الري حتى تصل الرطوبة إلى ${plant.moistureTarget.round()}% (الحالية ${z.moisture.round()}%).', now);
       }
       return;
     }
-    if (_moisture < plant.moistureMin) {
-      final critical = _moisture < plant.moistureMin - 10;
+    if (z.moisture < plant.moistureMin) {
+      final critical = z.moisture < plant.moistureMin - 10;
       if (rain != null && rain >= _rainPostpone && !critical) {
-        _setAi('rain_postponed', 'تم تأجيل الري بسبب احتمال مطر $rain%.', now);
+        _setAi(z, 'rain_postponed', 'تم تأجيل الري بسبب احتمال مطر $rain%.', now);
         return;
       }
-      final text = 'رطوبة التربة ${_moisture.round()}% أقل من الحد الأدنى ${plant.moistureMin.round()}%، تم بدء الري.';
-      final refusal = _checkStart(PumpType.water, now);
-      if (refusal == null) {
-        _start(PumpType.water, now);
-        _setAi('irrigation_started', text, now);
-      } else {
-        _setAi('irrigation_started_blocked', '$text لكن تم المنع: ${refusal.message}', now);
+      final text =
+          'رطوبة التربة ${z.moisture.round()}% أقل من الحد الأدنى ${plant.moistureMin.round()}%، تم بدء الري.';
+      if (waterPumps.isEmpty) {
+        _setAi(z, 'irrigation_started_no_pump', '$text (لا توجد ${PumpType.water.labelAr} في هذه المجموعة)', now);
+        return;
       }
+      final refusal = _startFirst(waterPumps, now);
+      _setAi(z, refusal == null ? 'irrigation_started' : 'irrigation_started_blocked',
+          refusal == null ? text : '$text لكن تم المنع: ${refusal.message}', now);
       return;
     }
     final deficits = <String>[
-      if (_n < plant.nitrogen * 0.8) 'النيتروجين',
-      if (_p < plant.phosphorus * 0.8) 'الفسفور',
-      if (_k < plant.potassium * 0.8) 'البوتاسيوم',
+      if (z.n < plant.nitrogen * 0.8) 'النيتروجين',
+      if (z.p < plant.phosphorus * 0.8) 'الفسفور',
+      if (z.k < plant.potassium * 0.8) 'البوتاسيوم',
     ];
-    if (deficits.isNotEmpty && !fert.running) {
+    if (deficits.isNotEmpty && !fertPumps.any((p) => p.rt.running)) {
       final names = deficits.join('، ');
       if (rain != null && rain >= _rainPostpone) {
-        _setAi('fertilizer_postponed', 'نقص في $names، تم تأجيل التسميد بسبب احتمال مطر $rain%.', now);
+        _setAi(z, 'fertilizer_postponed', 'نقص في $names، تم تأجيل التسميد بسبب احتمال مطر $rain%.', now);
         return;
       }
-      final refusal = _checkStart(PumpType.fertilizer, now);
-      if (refusal == null) {
-        _start(PumpType.fertilizer, now);
-        _setAi('fertilizer_started', 'نقص في $names، تم تشغيل مضخة السماد.', now);
-      } else {
-        _setAi('fertilizer_started_blocked', 'نقص في $names لكن تم المنع: ${refusal.message}', now);
+      if (fertPumps.isEmpty) {
+        _setAi(z, 'fertilizer_started_no_pump', 'نقص في $names (لا توجد ${PumpType.fertilizer.labelAr} في هذه المجموعة)', now);
+        return;
       }
+      final refusal = _startFirst(fertPumps, now);
+      _setAi(z, refusal == null ? 'fertilizer_started' : 'fertilizer_started_blocked',
+          refusal == null ? 'نقص في $names، تم تشغيل مضخة السماد.' : 'نقص في $names لكن تم المنع: ${refusal.message}', now);
       return;
     }
-    _setAi('moisture_ok', 'الرطوبة ضمن المجال المناسب (${_moisture.round()}%)، لا حاجة للري حالياً.', now);
+    _setAi(z, 'moisture_ok', 'الرطوبة ضمن المجال المناسب (${z.moisture.round()}%)، لا حاجة للري حالياً.', now);
   }
 
   /// Returns null when the start is allowed, otherwise the refusal.
-  AppException? _checkStart(PumpType pump, DateTime now) {
-    final rt = _pumps[pump]!;
-    final spec = mockPumpSpecs[pump]!;
+  AppException? _checkStart(_MPump pump, DateTime now) {
+    final rt = pump.rt;
+    final spec = _spec(pump);
     _rollDay(rt, now);
     AppException refuse(String code, String message, [int? retry]) =>
         AppException(AppErrorType.refused, message, code: code, statusCode: 409, retryAfterSeconds: retry);
@@ -354,32 +514,34 @@ class MockApiService implements IrrigationApi {
       return refuse('device_offline', 'الجهاز غير متصل، لا يمكن تشغيل المضخات حتى يعود الاتصال.');
     }
     if (rt.running) return null;
+    final label = pump.kind.labelAr;
     final cooldown = _cooldownRemaining(pump, now);
     if (cooldown > 0) {
       return refuse(
         'cooldown_active',
-        '${pump.labelAr} في فترة التبريد، يمكن التشغيل بعد ${_fmtDuration(cooldown)}.',
+        '$label في فترة التبريد، يمكن التشغيل بعد ${_fmtDuration(cooldown)}.',
         cooldown.ceil(),
       );
     }
     if (spec.dailyCapLiters - rt.dailyUsed <= 0.05) {
       return refuse(
         'daily_cap_reached',
-        'تم بلوغ الحد اليومي لـ${pump.labelAr} (${_fmtNum(spec.dailyCapLiters)} لتر). يُعاد ضبط الحد في منتصف الليل.',
+        'تم بلوغ الحد اليومي لـ$label (${_fmtNum(spec.dailyCapLiters)} لتر). يُعاد ضبط الحد في منتصف الليل.',
       );
     }
-    if (pump == PumpType.water && _reservoir < _reservoirMinLevel) {
+    final zone = pump.zoneId == null ? null : _zones[pump.zoneId];
+    if (pump.kind == PumpType.water && zone != null && _sensorsOf(zone.id).isNotEmpty && zone.reservoir < _reservoirMinLevel) {
       return refuse(
         'reservoir_low',
-        'مستوى الخزان منخفض (${_reservoir.round()}%). تم منع التشغيل لحماية المضخة من العمل على الجاف.',
+        'مستوى الخزان منخفض (${zone.reservoir.round()}%). تم منع التشغيل لحماية المضخة من العمل على الجاف.',
       );
     }
     return null;
   }
 
-  void _start(PumpType pump, DateTime now) {
-    final rt = _pumps[pump]!;
-    final spec = mockPumpSpecs[pump]!;
+  void _start(_MPump pump, DateTime now) {
+    final rt = pump.rt;
+    final spec = _spec(pump);
     if (rt.running) return;
     final remaining = spec.dailyCapLiters - rt.dailyUsed;
     final capSeconds = remaining / spec.flowLitersPerMinute * 60;
@@ -404,7 +566,7 @@ class MockApiService implements IrrigationApi {
 
   static String _fmtNum(double v) => v == v.roundToDouble() ? v.toInt().toString() : v.toString();
 
-  void _raiseAlert(AlertType type, AlertSeverity severity, String message) {
+  void _raiseAlert(int zoneId, AlertType type, AlertSeverity severity, String message) {
     final now = _clock();
     _alertSeq++;
     _alerts.add(Alert(
@@ -412,7 +574,7 @@ class MockApiService implements IrrigationApi {
       type: type,
       severity: severity,
       message: message,
-      zoneId: 1,
+      zoneId: zoneId,
       createdAt: now,
       updatedAt: now,
       active: true,
@@ -422,11 +584,8 @@ class MockApiService implements IrrigationApi {
 
   // ---------------------------------------------------------------- views
 
-  /// True while [getOverview] gathers its parts, so the whole call waits for one latency, not four.
-  bool _batching = false;
-
   Future<Result<T>> _respond<T>(T Function() build) async {
-    if (!_batching && latency > Duration.zero) await Future<void>.delayed(latency);
+    if (latency > Duration.zero) await Future<void>.delayed(latency);
     _advance();
     return Result.success(build());
   }
@@ -436,12 +595,21 @@ class MockApiService implements IrrigationApi {
     return Result.failure(error);
   }
 
-  PumpState _pumpState(PumpType pump, DateTime now) {
-    final rt = _pumps[pump]!;
-    final spec = mockPumpSpecs[pump]!;
+  static const AppException _zoneNotFound =
+      AppException(AppErrorType.notFound, 'المنطقة غير موجودة.', code: 'zone_not_found', statusCode: 404);
+  static const AppException _deviceNotFound =
+      AppException(AppErrorType.notFound, 'الجهاز غير موجود.', code: 'device_not_found', statusCode: 404);
+  static const AppException _plantNotFound =
+      AppException(AppErrorType.notFound, 'النبات المطلوب غير موجود.', code: 'plant_not_found', statusCode: 404);
+
+  PumpState _pumpState(_MPump pump, DateTime now) {
+    final rt = pump.rt;
+    final spec = _spec(pump);
     _rollDay(rt, now);
     return PumpState(
-      pump: pump,
+      pump: pump.kind,
+      pumpId: pump.id,
+      name: pump.name,
       running: rt.running,
       startedAt: rt.startedAt,
       runSeconds: rt.running ? now.difference(rt.startedAt!).inSeconds : 0,
@@ -456,36 +624,214 @@ class MockApiService implements IrrigationApi {
     );
   }
 
-  IrrigationStatus _status() {
+  IrrigationStatus _status(_MZone z) {
     final now = _clock();
-    final online = _online(now);
+    final deviceId = _deviceIdOf(z);
+    final online = deviceId != null && _online(now);
+    final hasSensor = _sensorsOf(z.id).isNotEmpty;
+    final pumps = [for (final p in _pumpsOf(z.id)) _pumpState(p, now)];
+    PumpState firstOf(PumpType t) => pumps.firstWhere((p) => p.pump == t, orElse: () => PumpState.absent(t));
     return IrrigationStatus(
       mode: 'mock',
-      autoMode: _auto,
+      autoMode: z.auto,
       weatherSync: _weatherSync,
-      activePlantId: _activePlantId,
+      activePlantId: z.plantId ?? '',
       device: DeviceStatus(
-        deviceId: 'app-mock-01',
+        deviceId: deviceId,
         online: online,
-        rebooting: !online,
-        lastSeen: online ? now : _rebootUntil?.subtract(const Duration(seconds: 8)),
-        wifiRssi: _rssi,
-        battery: _battery,
-        reservoirLevel: double.parse(_reservoir.toStringAsFixed(1)),
+        rebooting: deviceId != null && !_online(now),
+        lastSeen: online ? now : null,
+        wifiRssi: hasSensor ? z.rssi : null,
+        battery: hasSensor ? z.battery : null,
+        reservoirLevel: hasSensor ? double.parse(z.reservoir.toStringAsFixed(1)) : null,
       ),
-      water: _pumpState(PumpType.water, now),
-      fertilizer: _pumpState(PumpType.fertilizer, now),
-      // Same calculation as the statistics screen: saved = fixed schedule volume - actual volume.
-      waterSavedLiters: _stats(StatsRange.weekly).waterSavedLiters,
+      water: firstOf(PumpType.water),
+      fertilizer: firstOf(PumpType.fertilizer),
+      // The same figure as the statistics screen and the zone card: the last 7 days.
+      waterSavedLiters: double.parse(_headline(z).saved.toStringAsFixed(1)),
       baselineDailyLiters: _baselineDailyLiters,
-      aiDecision: AiDecision(text: _aiText, code: _aiCode, at: _aiAt),
-      activeAlerts: _alerts.where((a) => a.active).length,
+      aiDecision: AiDecision(text: z.aiText, code: z.aiCode, at: z.aiAt),
+      activeAlerts: _alerts.where((a) => a.active && a.zoneId == z.id).length,
       scenario: 'in-app',
       serverTime: now,
+      zoneId: z.id,
+      zoneName: z.name,
+      pumpList: pumps,
     );
   }
 
-  CommandResult _command(String message) => CommandResult(message: message, status: _status());
+  SensorReading? _reading(_MZone z) {
+    final sensors = _sensorsOf(z.id);
+    if (sensors.isEmpty) return null;
+    return SensorReading(
+      deviceId: sensors.first.deviceId,
+      moisture: double.parse(z.moisture.toStringAsFixed(1)),
+      nitrogen: double.parse(z.n.toStringAsFixed(1)),
+      phosphorus: double.parse(z.p.toStringAsFixed(1)),
+      potassium: double.parse(z.k.toStringAsFixed(1)),
+      soilTemperature: double.parse(z.soilTemp.toStringAsFixed(1)),
+      reservoirLevel: double.parse(z.reservoir.toStringAsFixed(1)),
+      battery: z.battery,
+      wifiRssi: z.rssi,
+      timestamp: _clock(),
+    );
+  }
+
+  CommandResult _command(_MZone z, String message) => CommandResult(message: message, status: _status(z));
+
+  // ---------------------------------------------------------------- statistics
+
+  /// The last 7 days of one zone: water, fixed schedule, water saved, fertilizer. One calculation for the zone
+  /// card, the status and the statistics screen (the same maths as backend/stats.py).
+  ({double water, double fertilizer, double baseline, double saved, bool estimated}) _headline(_MZone z) {
+    final now = _clock();
+    final today = _dateOnly(now);
+    final fraction = _dayFraction(now);
+    var water = 0.0, fert = 0.0, baseline = 0.0, saved = 0.0;
+    var estimated = false;
+    for (var i = 0; i < _weekDays; i++) {
+      final d = today.subtract(Duration(days: i));
+      final stats = z.days[d];
+      final dayBaseline = _dayBaseline(z, d, today, fraction, stats != null);
+      baseline += dayBaseline;
+      saved += max(0, dayBaseline - (stats?.water ?? 0));
+      if (stats != null) {
+        water += stats.water;
+        fert += stats.fertilizer;
+        estimated = estimated || (stats.estimated && (stats.water > 0 || stats.fertilizer > 0));
+      }
+    }
+    return (water: water, fertilizer: fert, baseline: baseline, saved: saved, estimated: estimated);
+  }
+
+  static double _dayFraction(DateTime now) => (now.hour * 3600 + now.minute * 60 + now.second) / 86400;
+
+  /// A day before the zone existed, with no data, has no schedule to save against.
+  double _dayBaseline(_MZone z, DateTime d, DateTime today, double fraction, bool recorded) {
+    if (d.isBefore(_dateOnly(z.createdAt)) && !recorded) return 0;
+    return d == today ? _baselineDailyLiters * fraction : _baselineDailyLiters;
+  }
+
+  WeeklyStats _stats(_MZone z, StatsRange range) {
+    final now = _clock();
+    final today = _dateOnly(now);
+    final fraction = _dayFraction(now);
+    final buckets = <(DateTime, DateTime)>[];
+    if (range == StatsRange.daily) {
+      for (var i = 6; i >= 0; i--) {
+        final d = today.subtract(Duration(days: i));
+        buckets.add((d, d));
+      }
+    } else {
+      for (var i = 7; i >= 0; i--) {
+        final end = today.subtract(Duration(days: 7 * i));
+        buckets.add((end.subtract(const Duration(days: 6)), end));
+      }
+    }
+    final points = <StatsPoint>[];
+    var mSum = 0.0, nSum = 0.0, pSum = 0.0, kSum = 0.0;
+    var samples = 0;
+    for (final (start, end) in buckets) {
+      var water = 0.0, fert = 0.0, baseline = 0.0;
+      for (var d = start; !d.isAfter(end); d = DateTime(d.year, d.month, d.day + 1)) {
+        final stats = z.days[d];
+        baseline += _dayBaseline(z, d, today, fraction, stats != null);
+        if (stats != null) {
+          water += stats.water;
+          fert += stats.fertilizer;
+          mSum += stats.moistureSum;
+          nSum += stats.nSum;
+          pSum += stats.pSum;
+          kSum += stats.kSum;
+          samples += stats.samples;
+        }
+      }
+      final label = range == StatsRange.daily
+          ? (start == today ? 'اليوم' : _weekdaysAr[start.weekday - 1])
+          : '${start.day}/${start.month}';
+      points.add(StatsPoint(
+        label: label,
+        startDate: start.toIso8601String().substring(0, 10),
+        endDate: end.toIso8601String().substring(0, 10),
+        waterLiters: double.parse(water.toStringAsFixed(1)),
+        fertilizerLiters: double.parse(fert.toStringAsFixed(2)),
+        baselineLiters: double.parse(baseline.toStringAsFixed(1)),
+      ));
+    }
+    final plant = _plantById(z.plantId);
+    SoilSummary soil;
+    if (samples == 0) {
+      soil = const SoilSummary(labelAr: 'لا توجد بيانات كافية');
+    } else {
+      final m = mSum / samples, n = nSum / samples, p = pSum / samples, k = kSum / samples;
+      if (plant == null) {
+        soil = SoilSummary(
+          avgMoisture: double.parse(m.toStringAsFixed(1)),
+          avgNitrogen: double.parse(n.toStringAsFixed(1)),
+          avgPhosphorus: double.parse(p.toStringAsFixed(1)),
+          avgPotassium: double.parse(k.toStringAsFixed(1)),
+          labelAr: 'اختر نباتاً للمنطقة لتقييم جودة التربة',
+        );
+      } else {
+        final nutrient =
+            (min(1.0, n / plant.nitrogen) + min(1.0, p / plant.phosphorus) + min(1.0, k / plant.potassium)) / 3;
+        final double moistureScore;
+        if (m >= plant.moistureMin && m <= plant.moistureTarget + 10) {
+          moistureScore = 1.0;
+        } else if (m < plant.moistureMin) {
+          moistureScore = m / plant.moistureMin;
+        } else {
+          moistureScore = max(0.0, 1 - (m - plant.moistureTarget - 10) / 30);
+        }
+        final score = ((0.6 * nutrient + 0.4 * moistureScore) * 100).round();
+        final label = score >= 80
+            ? 'ممتازة'
+            : score >= 60
+                ? 'جيدة'
+                : score >= 40
+                    ? 'متوسطة'
+                    : 'ضعيفة';
+        soil = SoilSummary(
+          avgMoisture: double.parse(m.toStringAsFixed(1)),
+          avgNitrogen: double.parse(n.toStringAsFixed(1)),
+          avgPhosphorus: double.parse(p.toStringAsFixed(1)),
+          avgPotassium: double.parse(k.toStringAsFixed(1)),
+          score: score,
+          labelAr: label,
+        );
+      }
+    }
+    final week = _headline(z);
+    return WeeklyStats(
+      range: range,
+      points: points,
+      totalWaterLiters: double.parse(week.water.toStringAsFixed(1)),
+      baselineLiters: double.parse(week.baseline.toStringAsFixed(1)),
+      waterSavedLiters: double.parse(week.saved.toStringAsFixed(1)),
+      fertilizer: FertilizerSummary(
+        liters: double.parse(week.fertilizer.toStringAsFixed(2)),
+        nitrogenGrams: double.parse((week.fertilizer * _npkGramsPerLiter[0]).toStringAsFixed(1)),
+        phosphorusGrams: double.parse((week.fertilizer * _npkGramsPerLiter[1]).toStringAsFixed(1)),
+        potassiumGrams: double.parse((week.fertilizer * _npkGramsPerLiter[2]).toStringAsFixed(1)),
+      ),
+      soil: soil,
+      activePlantId: z.plantId ?? '',
+      generatedAt: now,
+    );
+  }
+
+  ZoneSummary _summaryOf(_MZone z) {
+    final stats = _stats(z, StatsRange.weekly);
+    return ZoneSummary(
+      zoneId: z.id,
+      name: z.name,
+      plantId: z.plantId,
+      waterLiters: stats.totalWaterLiters,
+      fertilizerLiters: stats.fertilizer.liters,
+      waterSavedLiters: stats.waterSavedLiters,
+      volumesEstimated: _headline(z).estimated,
+    );
+  }
 
   WeatherInfo _mockWeatherData() => WeatherInfo(
         available: true,
@@ -501,113 +847,100 @@ class MockApiService implements IrrigationApi {
         aiDecision: '',
       );
 
-  // ---------------------------------------------------------------- API
+  // ---------------------------------------------------------------- API: status and control
 
   @override
   Future<Result<bool>> checkHealth() => _respond(() => true);
 
   @override
-  Future<Result<IrrigationStatus>> getStatus() => _respond(_status);
-
-  @override
-  Future<Result<SensorReading>> getLatestReading() => _respond(
-        () => SensorReading(
-          deviceId: 'app-mock-01',
-          moisture: double.parse(_moisture.toStringAsFixed(1)),
-          nitrogen: double.parse(_n.toStringAsFixed(1)),
-          phosphorus: double.parse(_p.toStringAsFixed(1)),
-          potassium: double.parse(_k.toStringAsFixed(1)),
-          soilTemperature: double.parse(_soilTemp.toStringAsFixed(1)),
-          reservoirLevel: double.parse(_reservoir.toStringAsFixed(1)),
-          battery: _battery,
-          wifiRssi: _rssi,
-          timestamp: _clock(),
-        ),
-      );
-
-  /// Status of one mock zone. Only the first zone is wired to the simulated device; the others have no pumps.
-  IrrigationStatus _zoneStatus(Zone zone) => zone.id == 1
-      ? _status().copyWith(zoneId: zone.id, zoneName: zone.name)
-      : _status().copyWith(zoneId: zone.id, zoneName: zone.name, autoMode: zone.autoMode, pumpList: const []);
-
-  CommandResult _zoneCommand(String message, int zoneId) =>
-      CommandResult(message: message, status: _zoneStatus(_zones[zoneId]!));
-
-  Future<Result<CommandResult>> _unknownZone() => _refuse(
-        const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.', code: 'zone_not_found', statusCode: 404),
-      );
-
-  @override
-  Future<Result<Overview>> getOverview() async {
-    if (latency > Duration.zero) await Future<void>.delayed(latency);
-    _batching = true;
-    try {
-      final reading = (await getLatestReading()).valueOrNull;
-      final weather = (await getWeather()).valueOrNull;
-      final alerts = (await getAlerts()).valueOrNull ?? const <Alert>[];
-      final summary = (await getSummary(StatsRange.weekly)).valueOrNull;
-      final zones = [
-        for (final zone in _zones.values)
-          ZoneOverview(
-            zone: zone,
-            status: _zoneStatus(zone),
-            reading: zone.id == 1 ? reading : null,
-            summary: summary!.zones.firstWhere((s) => s.zoneId == zone.id),
-          ),
-      ];
-      return Result.success(Overview(
-        status: zones.isEmpty ? null : zones.first.status,
-        reading: zones.isEmpty ? null : reading,
-        weather: zones.isEmpty ? null : weather,
-        alerts: alerts,
-        zones: zones,
-      ));
-    } finally {
-      _batching = false;
-    }
+  Future<Result<IrrigationStatus>> getStatus() {
+    final zone = _zoneOrMain(null);
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _status(zone));
   }
 
   @override
-  Future<Result<CommandResult>> setAutoMode(bool auto, {int? zoneId}) {
-    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
-    if (zoneId != null && zoneId != 1) {
-      _zones[zoneId] = _zones[zoneId]!.copyWith(autoMode: auto);
-      return _respond(() => _zoneCommand(auto ? 'تم تفعيل الري التلقائي.' : 'تم إيقاف الري التلقائي.', zoneId));
+  Future<Result<SensorReading>> getLatestReading() {
+    final zone = _zoneOrMain(null);
+    final reading = zone == null ? null : _reading(zone);
+    if (reading == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'لا توجد قراءات من الحساسات بعد.',
+          code: 'no_readings', statusCode: 404));
     }
+    return _respond(() => _reading(zone!)!);
+  }
+
+  @override
+  Future<Result<Overview>> getOverview() => _respond(() {
+        final zones = [
+          for (final z in _zones.values)
+            ZoneOverview(zone: _zoneModel(z), status: _status(z), reading: _reading(z), summary: _summaryOf(z)),
+        ];
+        return Overview(
+          status: zones.isEmpty ? null : zones.first.status,
+          reading: zones.isEmpty ? null : zones.first.reading,
+          weather: zones.isEmpty ? null : _weatherFor(_zones.values.first),
+          alerts: _sortedAlerts(),
+          zones: zones,
+          totalWaterSavedLiters: zones.fold<double>(0, (sum, z) => sum + z.summary.waterSavedLiters),
+        );
+      });
+
+  @override
+  Future<Result<CommandResult>> setAutoMode(bool auto, {int? zoneId}) {
+    final zone = _zoneOrMain(zoneId);
+    if (zone == null) return _refuse(_zoneNotFound);
     _advance();
     final now = _clock();
-    if (_auto != auto) {
-      for (final rt in _pumps.values) {
-        if (rt.running) _stopRuntime(rt, now, 'mode_change');
+    if (zone.auto != auto) {
+      for (final pump in _pumpsOf(zone.id)) {
+        _stopPump(pump, now, 'mode_change');
       }
     }
-    _auto = auto;
-    if (_zones.containsKey(1)) _zones[1] = _zones[1]!.copyWith(autoMode: auto);
+    zone.auto = auto;
     if (auto) {
-      _setAi('auto_on', 'تم تفعيل الري التلقائي بالذكاء الاصطناعي.', now);
-      _runAi(now);
+      _setAi(zone, 'auto_on', 'تم تفعيل الري التلقائي بالذكاء الاصطناعي.', now);
+      _runAi(zone, now);
     } else {
-      _setAi('auto_off', 'الري التلقائي متوقف. التحكم اليدوي متاح.', now);
+      _setAi(zone, 'auto_off', 'الري التلقائي متوقف. التحكم اليدوي متاح.', now);
     }
-    return _respond(() => _command(auto ? 'تم تفعيل الري التلقائي.' : 'تم إيقاف الري التلقائي، التحكم اليدوي متاح الآن.'));
+    return _respond(() =>
+        _command(zone, auto ? 'تم تفعيل الري التلقائي.' : 'تم إيقاف الري التلقائي، التحكم اليدوي متاح الآن.'));
   }
 
   @override
   Future<Result<CommandResult>> setPump(PumpType pump, bool on, {int? zoneId, int? pumpId}) {
-    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
-    if (zoneId != null && zoneId != 1) {
-      return _refuse(const AppException(AppErrorType.notFound, 'لا توجد مضخة في هذه المجموعة.',
-          code: 'pump_not_found', statusCode: 404));
-    }
+    final zone = _zoneOrMain(zoneId);
+    if (zone == null) return _refuse(_zoneNotFound);
     _advance();
     final now = _clock();
-    final rt = _pumps[pump]!;
-    if (!on) {
-      final wasRunning = rt.running;
-      if (wasRunning) _stopRuntime(rt, now, 'manual_stop');
-      return _respond(() => _command(wasRunning ? 'تم إيقاف ${pump.labelAr}.' : '${pump.labelAr} متوقفة بالفعل.'));
+    final candidates = _pumpsOf(zone.id, pump);
+    final List<_MPump> chosen;
+    if (pumpId != null) {
+      chosen = candidates.where((p) => p.id == pumpId).toList();
+      if (chosen.isEmpty) {
+        return _refuse(const AppException(AppErrorType.notFound, 'المضخة المطلوبة غير موجودة في هذه المنطقة.',
+            code: 'pump_not_found', statusCode: 404));
+      }
+    } else if (candidates.isEmpty) {
+      return _refuse(AppException(AppErrorType.notFound, 'لا توجد ${pump.labelAr} في هذه المنطقة.',
+          code: 'pump_not_found', statusCode: 404));
+    } else if (candidates.length > 1 && on) {
+      return _refuse(AppException(AppErrorType.validation,
+          'في هذه المنطقة أكثر من ${pump.labelAr}. حدد المضخة المطلوبة بالمعرّف pump_id.',
+          code: 'pump_id_required', statusCode: 422));
+    } else {
+      chosen = candidates;
     }
-    if (_auto) {
+    if (!on) {
+      final stopped = chosen.where((p) => p.rt.running).toList();
+      for (final p in stopped) {
+        _stopRuntime(p.rt, now, 'manual_stop');
+      }
+      final name = chosen.length == 1 ? chosen.first.name : pump.labelAr;
+      return _respond(() => _command(zone, stopped.isNotEmpty ? 'تم إيقاف $name.' : '$name متوقفة بالفعل.'));
+    }
+    if (zone.auto) {
       return _refuse(const AppException(
         AppErrorType.refused,
         'الري التلقائي مفعّل. أوقف الوضع التلقائي أولاً لاستخدام التحكم اليدوي.',
@@ -615,191 +948,110 @@ class MockApiService implements IrrigationApi {
         statusCode: 409,
       ));
     }
-    final refusal = _checkStart(pump, now);
+    final target = chosen.first;
+    final refusal = _checkStart(target, now);
     if (refusal != null) return _refuse(refusal);
-    final already = rt.running;
-    _start(pump, now);
-    return _respond(() => _command(already ? '${pump.labelAr} تعمل بالفعل.' : 'تم تشغيل ${pump.labelAr}.'));
+    final already = target.rt.running;
+    _start(target, now);
+    return _respond(() => _command(zone, already ? '${target.name} تعمل بالفعل.' : 'تم تشغيل ${target.name}.'));
   }
 
   @override
   Future<Result<CommandResult>> stopAllPumps({int? zoneId}) {
-    if (zoneId != null && !_zones.containsKey(zoneId)) return _unknownZone();
-    if (zoneId != null && zoneId != 1) {
-      return _respond(() => _zoneCommand('تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).', zoneId));
-    }
-    _accountPumps(_clock());
+    final zone = _zoneOrMain(zoneId);
+    if (zone == null) return _refuse(_zoneNotFound);
     final now = _clock();
-    for (final rt in _pumps.values) {
-      if (rt.running) _stopRuntime(rt, now, 'emergency_stop');
+    _accountPumps(now);
+    for (final pump in _pumps.values) {
+      if (zoneId == null || pump.zoneId == zoneId) _stopPump(pump, now, 'emergency_stop');
     }
     final message = zoneId == null
         ? 'تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).'
         : 'تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).';
-    return _respond(() => _command(message));
+    return _respond(() => _command(zone, message));
+  }
+
+  // ---------------------------------------------------------------- API: plants, stats, weather, alerts
+
+  @override
+  Future<Result<List<Plant>>> getPlants() => _respond(() {
+        final used = _plants.keys.toSet();
+        return [..._plants.values, ..._templates.where((t) => !used.contains(t.id))];
+      });
+
+  @override
+  Future<Result<Plant>> createPlant(NewPlant plant) {
+    final created = Plant(
+      id: 'p_${++_plantSeq}',
+      nameAr: plant.nameAr,
+      nameEn: '',
+      scientificName: '',
+      moistureMin: plant.moistureMin,
+      moistureTarget: plant.moistureTarget,
+      nitrogen: plant.nitrogen,
+      phosphorus: plant.phosphorus,
+      potassium: plant.potassium,
+      descriptionAr: '',
+      kc: plant.kc,
+    );
+    _plants[created.id] = created;
+    return _respond(() => created);
   }
 
   @override
-  Future<Result<List<Plant>>> getPlants() =>
-      _respond(() => _plants.map((p) => p.copyWith(active: p.id == _activePlantId)).toList());
-
-  @override
-  Future<Result<CommandResult>> setActivePlant(String plantId) {
-    if (!_plants.any((p) => p.id == plantId)) {
-      return _refuse(const AppException(AppErrorType.notFound, 'النبات المطلوب غير موجود.',
-          code: 'plant_not_found', statusCode: 404));
-    }
-    _activePlantId = plantId;
-    return _respond(() => _command('تم تعيين ${_plant.nameAr} كنبات نشط.'));
+  Future<Result<WeeklyStats>> getStats(StatsRange range, {int? zoneId}) {
+    final zone = _zoneOrMain(zoneId);
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _stats(zone, range));
   }
 
-  @override
-  Future<Result<WeeklyStats>> getStats(StatsRange range) => _respond(() => _stats(range));
-
-  WeeklyStats _stats(StatsRange range) {
-    final now = _clock();
-    final today = _dateOnly(now);
-    final fraction = (now.hour * 3600 + now.minute * 60 + now.second) / 86400;
-    final buckets = <(DateTime, DateTime)>[];
-    if (range == StatsRange.daily) {
-      for (var i = 6; i >= 0; i--) {
-        final d = today.subtract(Duration(days: i));
-        buckets.add((d, d));
-      }
+  WeatherInfo _weatherFor(_MZone z) {
+    final base = _mockWeatherData();
+    final String text;
+    if (!_weatherSync) {
+      text = 'مزامنة الطقس متوقفة، قرارات الري لا تعتمد على الطقس حالياً.';
+    } else if (!z.auto) {
+      text = 'الري التلقائي متوقف.';
     } else {
-      for (var i = 7; i >= 0; i--) {
-        final end = today.subtract(Duration(days: 7 * i));
-        buckets.add((end.subtract(const Duration(days: 6)), end));
-      }
+      text = z.aiText;
     }
-    final points = <StatsPoint>[];
-    var totalWater = 0.0, totalFert = 0.0, totalBaseline = 0.0, saved = 0.0;
-    var mSum = 0.0, nSum = 0.0, pSum = 0.0, kSum = 0.0;
-    var samples = 0;
-    for (final (start, end) in buckets) {
-      var water = 0.0, fert = 0.0, baseline = 0.0;
-      for (var d = start; !d.isAfter(end); d = DateTime(d.year, d.month, d.day + 1)) {
-        final dayBaseline = d == today ? _baselineDailyLiters * fraction : _baselineDailyLiters;
-        baseline += dayBaseline;
-        final stats = _days[d];
-        if (stats != null) {
-          water += stats.water;
-          fert += stats.fertilizer;
-          saved += max(0, dayBaseline - stats.water);
-          mSum += stats.moistureSum;
-          nSum += stats.nSum;
-          pSum += stats.pSum;
-          kSum += stats.kSum;
-          samples += stats.samples;
-        } else {
-          saved += dayBaseline;
-        }
-      }
-      final label = range == StatsRange.daily
-          ? (start == today ? 'اليوم' : _weekdaysAr[start.weekday - 1])
-          : '${start.day}/${start.month}';
-      points.add(StatsPoint(
-        label: label,
-        startDate: start.toIso8601String().substring(0, 10),
-        endDate: end.toIso8601String().substring(0, 10),
-        waterLiters: double.parse(water.toStringAsFixed(1)),
-        fertilizerLiters: double.parse(fert.toStringAsFixed(2)),
-        baselineLiters: double.parse(baseline.toStringAsFixed(1)),
-      ));
-      totalWater += water;
-      totalFert += fert;
-      totalBaseline += baseline;
-    }
-    final plant = _plant;
-    SoilSummary soil;
-    if (samples == 0) {
-      soil = const SoilSummary(labelAr: 'لا توجد بيانات كافية');
-    } else {
-      final m = mSum / samples, n = nSum / samples, p = pSum / samples, k = kSum / samples;
-      final nutrient = (min(1.0, n / plant.nitrogen) + min(1.0, p / plant.phosphorus) + min(1.0, k / plant.potassium)) / 3;
-      final double moistureScore;
-      if (m >= plant.moistureMin && m <= plant.moistureTarget + 10) {
-        moistureScore = 1.0;
-      } else if (m < plant.moistureMin) {
-        moistureScore = m / plant.moistureMin;
-      } else {
-        moistureScore = max(0.0, 1 - (m - plant.moistureTarget - 10) / 30);
-      }
-      final score = ((0.6 * nutrient + 0.4 * moistureScore) * 100).round();
-      final label = score >= 80
-          ? 'ممتازة'
-          : score >= 60
-              ? 'جيدة'
-              : score >= 40
-                  ? 'متوسطة'
-                  : 'ضعيفة';
-      soil = SoilSummary(
-        avgMoisture: double.parse(m.toStringAsFixed(1)),
-        avgNitrogen: double.parse(n.toStringAsFixed(1)),
-        avgPhosphorus: double.parse(p.toStringAsFixed(1)),
-        avgPotassium: double.parse(k.toStringAsFixed(1)),
-        score: score,
-        labelAr: label,
-      );
-    }
-    return WeeklyStats(
-      range: range,
-      points: points,
-      totalWaterLiters: double.parse(totalWater.toStringAsFixed(1)),
-      baselineLiters: double.parse(totalBaseline.toStringAsFixed(1)),
-      waterSavedLiters: double.parse(saved.toStringAsFixed(1)),
-      fertilizer: FertilizerSummary(
-        liters: double.parse(totalFert.toStringAsFixed(2)),
-        nitrogenGrams: double.parse((totalFert * _npkGramsPerLiter[0]).toStringAsFixed(1)),
-        phosphorusGrams: double.parse((totalFert * _npkGramsPerLiter[1]).toStringAsFixed(1)),
-        potassiumGrams: double.parse((totalFert * _npkGramsPerLiter[2]).toStringAsFixed(1)),
-      ),
-      soil: soil,
-      activePlantId: _activePlantId,
-      generatedAt: now,
+    return WeatherInfo(
+      available: base.available,
+      temperature: base.temperature,
+      humidity: base.humidity,
+      windSpeed: base.windSpeed,
+      weatherCode: base.weatherCode,
+      conditionAr: base.conditionAr,
+      rainProbability: base.rainProbability,
+      source: base.source,
+      stale: !_weatherSync,
+      fetchedAt: base.fetchedAt,
+      aiDecision: text,
     );
   }
 
   @override
-  Future<Result<WeatherInfo>> getWeather() => _respond(() {
-        final base = _mockWeatherData();
-        final String text;
-        if (!_weatherSync) {
-          text = 'مزامنة الطقس متوقفة، قرارات الري لا تعتمد على الطقس حالياً.';
-        } else if (!_auto) {
-          text = 'الري التلقائي متوقف.';
-        } else {
-          text = _aiText;
-        }
-        return WeatherInfo(
-          available: base.available,
-          temperature: base.temperature,
-          humidity: base.humidity,
-          windSpeed: base.windSpeed,
-          weatherCode: base.weatherCode,
-          conditionAr: base.conditionAr,
-          rainProbability: base.rainProbability,
-          source: base.source,
-          stale: !_weatherSync,
-          fetchedAt: base.fetchedAt,
-          aiDecision: text,
-        );
-      });
-
-  @override
-  Future<Result<CommandResult>> setWeatherSync(bool enabled) {
-    _weatherSync = enabled;
-    return _respond(() => _command(enabled ? 'تم تفعيل مزامنة الطقس.' : 'تم إيقاف مزامنة الطقس.'));
+  Future<Result<WeatherInfo>> getWeather() {
+    final zone = _zoneOrMain(null);
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _weatherFor(zone));
   }
 
   @override
-  Future<Result<List<Alert>>> getAlerts() => _respond(() {
-        final sorted = [..._alerts]..sort((a, b) {
-            if (a.active != b.active) return a.active ? -1 : 1;
-            return b.updatedAt.compareTo(a.updatedAt);
-          });
-        return sorted;
-      });
+  Future<Result<CommandResult>> setWeatherSync(bool enabled) {
+    final zone = _zoneOrMain(null);
+    if (zone == null) return _refuse(_zoneNotFound);
+    _weatherSync = enabled;
+    return _respond(() => _command(zone, enabled ? 'تم تفعيل مزامنة الطقس.' : 'تم إيقاف مزامنة الطقس.'));
+  }
+
+  List<Alert> _sortedAlerts() => [..._alerts]..sort((a, b) {
+      if (a.active != b.active) return a.active ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+
+  @override
+  Future<Result<List<Alert>>> getAlerts() => _respond(_sortedAlerts);
 
   @override
   Future<Result<CommandResult>> acknowledgeAlert(String alertId) {
@@ -814,14 +1066,18 @@ class MockApiService implements IrrigationApi {
       type: a.type,
       severity: a.severity,
       message: a.message,
+      zoneId: a.zoneId,
       createdAt: a.createdAt,
       updatedAt: now,
       active: false,
       acknowledged: true,
       resolvedAt: now,
     );
-    if (a.type == AlertType.lowBattery) _battery = 95;
-    return _respond(() => _command('تم إغلاق التنبيه.'));
+    final zone = a.zoneId == null ? null : _zones[a.zoneId];
+    if (a.type == AlertType.lowBattery && zone != null) zone.battery = 95;
+    final main = zone ?? _zoneOrMain(null);
+    if (main == null) return _refuse(_zoneNotFound);
+    return _respond(() => _command(main, 'تم إغلاق التنبيه.'));
   }
 
   @override
@@ -871,39 +1127,33 @@ class MockApiService implements IrrigationApi {
   }
 
   @override
-  Future<Result<CommandResult>> syncSystem() => _respond(() => _command('تمت مزامنة النظام بنجاح.'));
+  Future<Result<CommandResult>> syncSystem() {
+    final zone = _zoneOrMain(null);
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _command(zone, 'تمت مزامنة النظام بنجاح.'));
+  }
 
   @override
   Future<Result<CommandResult>> rebootHardware() {
+    final zone = _zoneOrMain(null);
+    if (zone == null) return _refuse(_zoneNotFound);
     final now = _clock();
     _accountPumps(now);
-    for (final rt in _pumps.values) {
-      if (rt.running) _stopRuntime(rt, now, 'reboot');
+    for (final pump in _pumps.values) {
+      _stopPump(pump, now, 'reboot');
     }
     _rebootUntil = now.add(const Duration(seconds: 8));
-    return _respond(() => _command('تم إرسال أمر إعادة التشغيل. سيعود الجهاز خلال ثوانٍ.'));
+    return _respond(() => _command(zone, 'تم إرسال أمر إعادة التشغيل. سيعود الجهاز خلال ثوانٍ.'));
   }
 
-  // ---- zones (in-memory; the first zone mirrors the simulated device)
+  // ---------------------------------------------------------------- API: zones
 
   @override
-  Future<Result<List<Zone>>> getZones() => _respond(() => _zones.values.toList());
+  Future<Result<List<Zone>>> getZones() => _respond(() => [for (final z in _zones.values) _zoneModel(z)]);
 
   @override
   Future<Result<ZonesSummary>> getSummary(StatsRange range) => _respond(() {
-        final main = _stats(range);
-        final items = [
-          for (final z in _zones.values)
-            ZoneSummary(
-              zoneId: z.id,
-              name: z.name,
-              plantId: z.id == 1 ? _activePlantId : z.plantId,
-              waterLiters: z.id == 1 ? main.totalWaterLiters : 0,
-              fertilizerLiters: z.id == 1 ? main.fertilizer.liters : 0,
-              waterSavedLiters: z.id == 1 ? main.waterSavedLiters : 0,
-              volumesEstimated: true,
-            ),
-        ];
+        final items = [for (final z in _zones.values) _summaryOf(z)];
         return ZonesSummary(
           zones: items,
           totalWaterSavedLiters: items.fold(0.0, (sum, z) => sum + z.waterSavedLiters),
@@ -911,14 +1161,37 @@ class MockApiService implements IrrigationApi {
         );
       });
 
-  @override
-  Future<Result<List<HardwareItem>>> getHardware() => _respond(() => const []);
+  /// A refusal when a sensor or pump does not exist or already belongs to another zone, else null.
+  AppException? _checkAssignable(List<int> sensorIds, List<int> pumpIds, int? zoneId) {
+    for (final id in sensorIds) {
+      final sensor = _sensors[id];
+      if (sensor == null) {
+        return AppException(AppErrorType.notFound, 'الحساس $id غير موجود.', code: 'sensor_not_found', statusCode: 404);
+      }
+      if (sensor.zoneId != null && sensor.zoneId != zoneId) {
+        return AppException(AppErrorType.refused, 'الحساس $id يتبع منطقة أخرى بالفعل.',
+            code: 'sensor_already_assigned', statusCode: 409);
+      }
+    }
+    for (final id in pumpIds) {
+      final pump = _pumps[id];
+      if (pump == null) {
+        return AppException(AppErrorType.notFound, 'المضخة $id غير موجودة.', code: 'pump_not_found', statusCode: 404);
+      }
+      if (pump.zoneId != null && pump.zoneId != zoneId) {
+        return AppException(AppErrorType.refused, 'المضخة $id تتبع منطقة أخرى بالفعل.',
+            code: 'pump_already_assigned', statusCode: 409);
+      }
+    }
+    return null;
+  }
 
   @override
   Future<Result<Zone>> createZone({
     required String name,
     required double areaM2,
     required IrrigationType irrigationType,
+    String? plantId,
     List<int> sensorIds = const [],
     List<int> pumpIds = const [],
   }) {
@@ -926,56 +1199,238 @@ class MockApiService implements IrrigationApi {
       return _refuse(const AppException(AppErrorType.refused, 'اسم المنطقة مستخدم بالفعل.',
           code: 'zone_name_taken', statusCode: 409));
     }
-    final zone = Zone(
-      id: ++_zoneSeq,
-      name: name,
-      plantId: null,
-      sensorCount: sensorIds.length,
-      pumpCount: pumpIds.length,
-      areaM2: areaM2,
-      irrigationType: irrigationType,
-      autoMode: false,
-    );
+    final plant = plantId == null ? null : _ensurePlant(plantId);
+    if (plantId != null && plant == null) return _refuse(_plantNotFound);
+    final problem = _checkAssignable(sensorIds, pumpIds, null);
+    if (problem != null) return _refuse(problem);
+    final zone = _MZone(++_zoneSeq, name, _clock())
+      ..plantId = plant?.id
+      ..areaM2 = areaM2
+      ..irrigationType = irrigationType;
     _zones[zone.id] = zone;
-    return _respond(() => zone);
+    for (final id in sensorIds) {
+      _sensors[id]!.zoneId = zone.id;
+    }
+    for (final id in pumpIds) {
+      _pumps[id]!.zoneId = zone.id;
+    }
+    return _respond(() => _zoneModel(zone));
+  }
+
+  @override
+  Future<Result<Zone>> updateZone(
+    int zoneId, {
+    String? name,
+    double? areaM2,
+    IrrigationType? irrigationType,
+    String? plantId,
+    List<int>? sensorIds,
+    List<int>? pumpIds,
+  }) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    if (name != null && name != zone.name && _zones.values.any((z) => z.name == name)) {
+      return _refuse(const AppException(AppErrorType.refused, 'اسم المنطقة مستخدم بالفعل.',
+          code: 'zone_name_taken', statusCode: 409));
+    }
+    final plant = plantId == null ? null : _ensurePlant(plantId);
+    if (plantId != null && plant == null) return _refuse(_plantNotFound);
+    final problem = _checkAssignable(sensorIds ?? const [], pumpIds ?? const [], zoneId);
+    if (problem != null) return _refuse(problem);
+    _advance();
+    final now = _clock();
+    if (name != null) zone.name = name;
+    if (areaM2 != null) zone.areaM2 = areaM2;
+    if (irrigationType != null) zone.irrigationType = irrigationType;
+    if (plant != null) zone.plantId = plant.id;
+    if (sensorIds != null) {
+      for (final sensor in _sensorsOf(zoneId)) {
+        if (!sensorIds.contains(sensor.id)) sensor.zoneId = null;
+      }
+      for (final id in sensorIds) {
+        _sensors[id]!.zoneId = zoneId;
+      }
+    }
+    if (pumpIds != null) {
+      for (final pump in _pumpsOf(zoneId)) {
+        if (!pumpIds.contains(pump.id)) {
+          _stopPump(pump, now, 'zone_change');
+          pump.zoneId = null;
+        }
+      }
+      for (final id in pumpIds) {
+        _pumps[id]!.zoneId = zoneId;
+      }
+    }
+    return _respond(() => _zoneModel(zone));
   }
 
   @override
   Future<Result<String>> deleteZone(int zoneId) {
-    if (!_zones.containsKey(zoneId)) {
-      return _refuse(const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.',
-          code: 'zone_not_found', statusCode: 404));
+    if (!_zones.containsKey(zoneId)) return _refuse(_zoneNotFound);
+    final now = _clock();
+    _accountPumps(now);
+    for (final pump in _pumpsOf(zoneId)) {
+      _stopPump(pump, now, 'zone_deleted');
+      pump.zoneId = null;
     }
-    if (zoneId == 1) {
-      final now = _clock();
-      _accountPumps(now);
-      for (final rt in _pumps.values) {
-        if (rt.running) _stopRuntime(rt, now, 'zone_deleted');
-      }
+    for (final sensor in _sensorsOf(zoneId)) {
+      sensor.zoneId = null;
     }
+    _alerts.removeWhere((a) => a.zoneId == zoneId);
     _zones.remove(zoneId);
     return _respond(() => 'تم حذف المجموعة وإيقاف مضخاتها.');
   }
 
+  // ---------------------------------------------------------------- API: devices, sensors, pumps
+
+  DeviceInfo _deviceModel(_MDevice d) => DeviceInfo(
+        id: d.id,
+        name: d.name,
+        simulated: true,
+        online: _online(_clock()),
+        sensorIds: [for (final s in _sensors.values) if (s.deviceId == d.id) s.id],
+        pumpIds: [for (final p in _pumps.values) if (p.deviceId == d.id) p.id],
+      );
+
+  SensorInfo _sensorModel(_MSensor s) =>
+      SensorInfo(id: s.id, deviceId: s.deviceId, zoneId: s.zoneId, name: s.name, kind: s.kind);
+
+  PumpInfo _pumpModel(_MPump p) =>
+      PumpInfo(id: p.id, deviceId: p.deviceId, zoneId: p.zoneId, name: p.name, kind: p.kind, flowLpm: p.flowLpm);
+
   @override
-  Future<Result<Zone>> addPlantToZone(int zoneId, NewPlant plant, {required double areaM2}) {
-    final zone = _zones[zoneId];
-    if (zone == null) {
-      return _refuse(const AppException(AppErrorType.notFound, 'المنطقة غير موجودة.',
-          code: 'zone_not_found', statusCode: 404));
+  Future<Result<List<DeviceInfo>>> getDevices() => _respond(() => [for (final d in _devices.values) _deviceModel(d)]);
+
+  @override
+  Future<Result<List<SensorInfo>>> getSensors() => _respond(() => [for (final s in _sensors.values) _sensorModel(s)]);
+
+  @override
+  Future<Result<List<PumpInfo>>> getPumps() => _respond(() => [for (final p in _pumps.values) _pumpModel(p)]);
+
+  /// A random one-time secret, like the real server's token (the mock keeps nothing of it).
+  String _newSecret() => base64Url.encode(List<int>.generate(32, (_) => Random.secure().nextInt(256))).replaceAll('=', '');
+
+  @override
+  Future<Result<NewDevice>> createDevice(String name) {
+    final device = _MDevice('dev_${(++_deviceSeq).toString().padLeft(4, '0')}', name);
+    _devices[device.id] = device;
+    // Like the backend: a new device comes with one moisture sensor.
+    _sensors[++_sensorSeq] = _MSensor(_sensorSeq, device.id, 'حساس التربة', SensorKind.moisture, null);
+    return _respond(() => NewDevice(device: _deviceModel(device), secret: _newSecret()));
+  }
+
+  @override
+  Future<Result<DeviceInfo>> renameDevice(String deviceId, String name) {
+    final device = _devices[deviceId];
+    if (device == null) return _refuse(_deviceNotFound);
+    device.name = name;
+    return _respond(() => _deviceModel(device));
+  }
+
+  @override
+  Future<Result<String>> deleteDevice(String deviceId) {
+    final device = _devices[deviceId];
+    if (device == null) return _refuse(_deviceNotFound);
+    if (deviceId == _mainDeviceId) {
+      return _refuse(const AppException(
+        AppErrorType.refused,
+        'هذا هو الجهاز الرئيسي المرتبط برمز الجهاز المضبوط في إعدادات الخادم، ولا يمكن حذفه من التطبيق.',
+        code: 'device_is_legacy',
+        statusCode: 409,
+      ));
     }
-    final updated = Zone(
-      id: zone.id,
-      name: zone.name,
-      plantId: 'p_${zoneId}_${plant.nameAr.hashCode.abs()}',
-      sensorCount: zone.sensorCount,
-      pumpCount: zone.pumpCount,
-      areaM2: areaM2,
-      irrigationType: zone.irrigationType,
-      autoMode: zone.autoMode,
-    );
-    _zones[zoneId] = updated;
-    return _respond(() => updated);
+    final now = _clock();
+    _accountPumps(now);
+    _pumps.removeWhere((_, p) {
+      if (p.deviceId != deviceId) return false;
+      _stopPump(p, now, 'pump_deleted');
+      return true;
+    });
+    _sensors.removeWhere((_, s) => s.deviceId == deviceId);
+    _devices.remove(deviceId);
+    return _respond(() => 'تم حذف الجهاز وإيقاف مضخاته.');
+  }
+
+  @override
+  Future<Result<SensorInfo>> createSensor({
+    required String deviceId,
+    required String name,
+    required SensorKind kind,
+  }) {
+    if (!_devices.containsKey(deviceId)) return _refuse(_deviceNotFound);
+    final sensor = _MSensor(++_sensorSeq, deviceId, name, kind, null);
+    _sensors[sensor.id] = sensor;
+    return _respond(() => _sensorModel(sensor));
+  }
+
+  @override
+  Future<Result<SensorInfo>> updateSensor(int sensorId, {String? name, SensorKind? kind}) {
+    final sensor = _sensors[sensorId];
+    if (sensor == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'الحساس غير موجود.',
+          code: 'sensor_not_found', statusCode: 404));
+    }
+    if (name != null) sensor.name = name;
+    if (kind != null) sensor.kind = kind;
+    return _respond(() => _sensorModel(sensor));
+  }
+
+  @override
+  Future<Result<void>> deleteSensor(int sensorId) {
+    if (_sensors.remove(sensorId) == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'الحساس غير موجود.',
+          code: 'sensor_not_found', statusCode: 404));
+    }
+    return _respond(() {});
+  }
+
+  @override
+  Future<Result<PumpInfo>> createPump({
+    required String deviceId,
+    required String name,
+    required PumpType kind,
+    required double flowLpm,
+  }) {
+    if (!_devices.containsKey(deviceId)) return _refuse(_deviceNotFound);
+    if (flowLpm <= 0 || flowLpm > 1000) {
+      return _refuse(const AppException(AppErrorType.validation, 'معدل التدفق يجب أن يكون بين 0 و1000 لتر/دقيقة.',
+          statusCode: 422));
+    }
+    final pump = _MPump(++_pumpSeq, deviceId, name, kind, flowLpm, null);
+    _pumps[pump.id] = pump;
+    return _respond(() => _pumpModel(pump));
+  }
+
+  @override
+  Future<Result<PumpInfo>> updatePump(int pumpId, {String? name, double? flowLpm}) {
+    final pump = _pumps[pumpId];
+    if (pump == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'المضخة غير موجودة.',
+          code: 'pump_not_found', statusCode: 404));
+    }
+    if (flowLpm != null && (flowLpm <= 0 || flowLpm > 1000)) {
+      return _refuse(const AppException(AppErrorType.validation, 'معدل التدفق يجب أن يكون بين 0 و1000 لتر/دقيقة.',
+          statusCode: 422));
+    }
+    _accountPumps(_clock()); // volumes up to now use the old flow rate
+    if (name != null) pump.name = name;
+    if (flowLpm != null) pump.flowLpm = flowLpm;
+    return _respond(() => _pumpModel(pump));
+  }
+
+  @override
+  Future<Result<void>> deletePump(int pumpId) {
+    final pump = _pumps[pumpId];
+    if (pump == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'المضخة غير موجودة.',
+          code: 'pump_not_found', statusCode: 404));
+    }
+    final now = _clock();
+    _accountPumps(now);
+    _stopPump(pump, now, 'pump_deleted'); // always stopped before it disappears
+    _pumps.remove(pumpId);
+    return _respond(() {});
   }
 
   @override

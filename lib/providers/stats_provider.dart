@@ -15,17 +15,21 @@ class StatsProvider extends ChangeNotifier {
   final ServiceLocator _locator;
 
   StatsRange _range = StatsRange.daily;
-  final Map<StatsRange, WeeklyStats> _cache = {};
+  int? _zoneId; // null: the main (first) zone
+  final Map<String, WeeklyStats> _cache = {};
   bool _loading = false;
   bool _exporting = false;
   AppException? _error;
   bool _disposed = false;
 
   StatsRange get range => _range;
-  WeeklyStats? get stats => _cache[_range];
+  int? get zoneId => _zoneId;
+  WeeklyStats? get stats => _cache[_key];
   bool get loading => _loading;
   bool get exporting => _exporting;
   AppException? get error => _error;
+
+  String get _key => '${_zoneId ?? 'main'}/${_range.apiName}';
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -43,13 +47,28 @@ class StatsProvider extends ChangeNotifier {
     await load();
   }
 
+  /// Shows the statistics of one zone (null: the main zone).
+  Future<void> setZone(int? zoneId) async {
+    if (_zoneId == zoneId) return;
+    _zoneId = zoneId;
+    _notify();
+    await load();
+  }
+
   Future<void> load() async {
     _loading = true;
     _notify();
-    final result = await _locator.api.getStats(_range);
+    var key = _key;
+    var result = await _locator.api.getStats(_range, zoneId: _zoneId);
+    if (result.errorOrNull?.type == AppErrorType.notFound && _zoneId != null) {
+      // The selected zone was deleted: fall back to the main zone.
+      _zoneId = null;
+      key = _key;
+      result = await _locator.api.getStats(_range);
+    }
     switch (result) {
       case Success(:final value):
-        _cache[_range] = value;
+        _cache[key] = value;
         _error = null;
       case Failure(:final error):
         _error = error;

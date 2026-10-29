@@ -44,6 +44,7 @@ class Overview {
     required this.weather,
     required this.alerts,
     required this.zones,
+    this.totalWaterSavedLiters = 0,
   });
 
   /// The main (first) zone's status, reading and weather. Null when there are no zones.
@@ -52,6 +53,9 @@ class Overview {
   final WeatherInfo? weather;
   final List<Alert> alerts;
   final List<ZoneOverview> zones;
+
+  /// Water saved by all zones over the last 7 days.
+  final double totalWaterSavedLiters;
 
   factory Overview.fromJson(Map<String, dynamic> json) => Overview(
     status: json['status'] is Map<String, dynamic>
@@ -69,5 +73,6 @@ class Overview {
     zones: asList(json['zones'])
         .map((e) => ZoneOverview.fromJson(asMap(e)))
         .toList(),
+    totalWaterSavedLiters: asDouble(json['total_water_saved_liters']),
   );
 }

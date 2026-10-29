@@ -6,6 +6,7 @@ import '../models/plant.dart';
 import '../models/weekly_stats.dart';
 import '../providers/plants_provider.dart';
 import '../providers/stats_provider.dart';
+import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/water_chart.dart';
@@ -45,11 +46,8 @@ class StatisticsScreen extends StatelessWidget {
       ),
     );
     if (share == null || !context.mounted) return;
-    Plant? plant;
     final stats = context.read<StatsProvider>().stats;
-    for (final p in context.read<PlantsProvider>().plants) {
-      if (p.id == stats?.activePlantId) plant = p;
-    }
+    final Plant? plant = context.read<PlantsProvider>().plantById(stats?.activePlantId);
     final result = await context.read<StatsProvider>().exportReport(share: share, plant: plant);
     if (context.mounted) AppSnackbar.result(context, result, onSuccess: (m) => m);
   }
@@ -57,6 +55,8 @@ class StatisticsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<StatsProvider>();
+    final zones = context.watch<ZonesProvider>().zones;
+    final selectedZone = zones.any((z) => z.id == provider.zoneId) ? provider.zoneId : zones.firstOrNull?.id;
     final stats = provider.stats;
     final textTheme = Theme.of(context).textTheme;
     return RefreshIndicator(
@@ -67,6 +67,21 @@ class StatisticsScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           Text('الإحصائيات', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+          if (zones.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final z in zones)
+                  ChoiceChip(
+                    label: Text(z.name),
+                    selected: z.id == selectedZone,
+                    onSelected: (_) => provider.setZone(z.id),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           SegmentedButton<StatsRange>(
             segments: const [
@@ -122,7 +137,7 @@ class StatisticsScreen extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: _metric(context, 'إجمالي المياه', '${stats.totalWaterLiters.round()}', 'لتر', AppColors.water),
+                  child: _metric(context, 'إجمالي المياه', '${stats.totalWaterLiters.round()}', 'لتر · آخر 7 أيام', AppColors.water),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -130,7 +145,7 @@ class StatisticsScreen extends StatelessWidget {
                     context,
                     'المياه الموفرة',
                     '${stats.waterSavedLiters.round()}',
-                    'لتر (${stats.savedPercent.round()}%)',
+                    'لتر (${stats.savedPercent.round()}%) · آخر 7 أيام',
                     AppColors.accent,
                   ),
                 ),

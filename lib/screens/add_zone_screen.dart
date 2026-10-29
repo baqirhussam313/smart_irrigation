@@ -3,14 +3,22 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../core/validators.dart';
+import '../models/plant.dart';
 import '../models/zone.dart';
+import '../providers/devices_provider.dart';
+import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
+import 'add_plant_screen.dart';
+import 'devices_screen.dart';
 
-/// مجموعة جديدة — name, area, irrigation type and the free sensors and pumps to put in it.
+/// مجموعة جديدة / تعديل المجموعة — name, plant, area, irrigation type and the sensors and pumps of the zone.
+/// Pass [zone] to edit an existing zone; leave it null to create one.
 class AddZoneScreen extends StatefulWidget {
-  const AddZoneScreen({super.key});
+  const AddZoneScreen({super.key, this.zone});
+
+  final Zone? zone;
 
   @override
   State<AddZoneScreen> createState() => _AddZoneScreenState();
@@ -18,12 +26,32 @@ class AddZoneScreen extends StatefulWidget {
 
 class _AddZoneScreenState extends State<AddZoneScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _area = TextEditingController(text: '0');
-  IrrigationType _type = IrrigationType.drip;
-  final Set<int> _sensors = {};
-  final Set<int> _pumps = {};
+  late final TextEditingController _name;
+  late final TextEditingController _area;
+  late IrrigationType _type;
+  String? _plantId;
+  late final Set<int> _sensors;
+  late final Set<int> _pumps;
   bool _saving = false;
+
+  bool get _editing => widget.zone != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final zone = widget.zone;
+    _name = TextEditingController(text: zone?.name ?? '');
+    _area = TextEditingController(text: zone == null ? '0' : formatNumber(zone.areaM2));
+    _type = zone?.irrigationType ?? IrrigationType.drip;
+    _plantId = zone?.plantId;
+    _sensors = {...?zone?.sensorIds};
+    _pumps = {...?zone?.pumpIds};
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<DevicesProvider>().load();
+      context.read<PlantsProvider>().load();
+    });
+  }
 
   @override
   void dispose() {
@@ -32,29 +60,56 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
     super.dispose();
   }
 
+  static String formatNumber(double v) => v == v.roundToDouble() ? v.round().toString() : v.toString();
+
+  Future<void> _addPlant() async {
+    final plant = await Navigator.of(context).push<Plant>(MaterialPageRoute(builder: (_) => const AddPlantScreen()));
+    if (plant != null && mounted) setState(() => _plantId = plant.id);
+  }
+
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
-    final result = await context.read<ZonesProvider>().create(
-          name: _name.text.trim(),
-          areaM2: parseNumber(_area.text)!,
-          irrigationType: _type,
-          sensorIds: _sensors.toList(),
-          pumpIds: _pumps.toList(),
-        );
+    final zones = context.read<ZonesProvider>();
+    final area = parseNumber(_area.text)!;
+    final result = _editing
+        ? await zones.update(
+            widget.zone!.id,
+            name: _name.text.trim(),
+            areaM2: area,
+            irrigationType: _type,
+            plantId: _plantId,
+            sensorIds: _sensors.toList(),
+            pumpIds: _pumps.toList(),
+          )
+        : await zones.create(
+            name: _name.text.trim(),
+            areaM2: area,
+            irrigationType: _type,
+            plantId: _plantId,
+            sensorIds: _sensors.toList(),
+            pumpIds: _pumps.toList(),
+          );
     if (!mounted) return;
     setState(() => _saving = false);
-    AppSnackbar.result(context, result, onSuccess: (zone) => 'تمت إضافة المجموعة "${zone.name}".');
+    AppSnackbar.result(
+      context,
+      result,
+      onSuccess: (zone) => _editing ? 'تم حفظ تعديلات "${zone.name}".' : 'تمت إضافة المجموعة "${zone.name}".',
+    );
     if (result.isSuccess) Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final free = context.watch<ZonesProvider>().freeHardware;
-    final sensors = free.where((h) => !h.isPump).toList();
-    final pumps = free.where((h) => h.isPump).toList();
+    final devices = context.watch<DevicesProvider>();
+    final plants = context.watch<PlantsProvider>().plants;
+    final zoneId = widget.zone?.id;
+    // Free hardware, plus what already belongs to this zone when editing.
+    final sensors = devices.sensors.where((s) => s.zoneId == null || s.zoneId == zoneId).toList();
+    final pumps = devices.pumps.where((p) => p.zoneId == null || p.zoneId == zoneId).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('مجموعة جديدة')),
+      appBar: AppBar(title: Text(_editing ? 'تعديل المجموعة' : 'مجموعة جديدة')),
       body: SafeArea(
         child: Form(
           key: _formKey,
@@ -68,10 +123,37 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
                 validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل اسم المجموعة.' : null,
               ),
               const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                key: ValueKey('plant-$_plantId-${plants.length}'),
+                initialValue: plants.any((p) => p.id == _plantId) ? _plantId : null,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'النبات',
+                  helperText: 'نباتات جاهزة ونباتاتك المضافة. يمكن تغييره لاحقاً.',
+                ),
+                items: [
+                  for (final p in plants)
+                    DropdownMenuItem(
+                      value: p.id,
+                      child: Text(p.kc == null ? '${p.nameAr} — بدون Kc' : p.nameAr),
+                    ),
+                ],
+                onChanged: (v) => setState(() => _plantId = v),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: _saving ? null : _addPlant,
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                  label: const Text('إضافة نبات جديد'),
+                ),
+              ),
+              const SizedBox(height: 8),
               TextFormField(
                 controller: _area,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'المساحة (م²)', helperText: 'يمكن تركها 0 وتحديدها لاحقاً'),
+                decoration: const InputDecoration(labelText: 'المساحة (م²)', helperText: 'تُستخدم لحساب الاحتياج المائي'),
                 validator: (v) => validateRange(v, label: 'المساحة', min: 0, max: 100000),
               ),
               const SizedBox(height: 16),
@@ -83,20 +165,32 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
                 ],
                 onChanged: (v) => setState(() => _type = v ?? _type),
               ),
-              const SectionTitle('الحساسات الحرة', icon: Icons.sensors_rounded),
-              if (sensors.isEmpty)
-                const _EmptyHint('لا توجد حساسات حرة. سجّل جهازاً من الخادم (POST /api/devices) ثم ارجع هنا.'),
-              for (final h in sensors) _check(h, _sensors),
-              const SectionTitle('المضخات الحرة', icon: Icons.water_rounded),
-              if (pumps.isEmpty) const _EmptyHint('لا توجد مضخات حرة.'),
-              for (final h in pumps) _check(h, _pumps),
+              const SectionTitle('الحساسات', icon: Icons.sensors_rounded),
+              if (sensors.isEmpty) _EmptyHint('لا توجد حساسات حرة.', onManage: _manageDevices),
+              for (final s in sensors)
+                _check(
+                  id: s.id,
+                  selected: _sensors,
+                  title: s.name,
+                  subtitle: '${devices.deviceName(s.deviceId)} · ${s.kind.labelAr}',
+                ),
+              const SectionTitle('المضخات', icon: Icons.water_rounded),
+              if (pumps.isEmpty) _EmptyHint('لا توجد مضخات حرة.', onManage: _manageDevices),
+              for (final p in pumps)
+                _check(
+                  id: p.id,
+                  selected: _pumps,
+                  title: p.name,
+                  subtitle: '${devices.deviceName(p.deviceId)} · ${p.kind.labelAr} · '
+                      '${p.flowLpm == null ? 'التدفق غير مضبوط' : '${formatNumber(p.flowLpm!)} لتر/دقيقة'}',
+                ),
               const SizedBox(height: 24),
               FilledButton.icon(
                 onPressed: _saving ? null : _save,
                 icon: _saving
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.check_rounded),
-                label: const Text('إنشاء المجموعة'),
+                label: Text(_editing ? 'حفظ التعديلات' : 'إنشاء المجموعة'),
               ),
             ],
           ),
@@ -105,24 +199,41 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
     );
   }
 
-  Widget _check(HardwareItem item, Set<int> selected) => CheckboxListTile(
-        value: selected.contains(item.id),
-        onChanged: (on) => setState(() => on == true ? selected.add(item.id) : selected.remove(item.id)),
-        title: Text(item.name),
-        subtitle: Text('رقم ${item.id}'),
+  void _manageDevices() =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const DevicesScreen()));
+
+  Widget _check({
+    required int id,
+    required Set<int> selected,
+    required String title,
+    required String subtitle,
+  }) =>
+      CheckboxListTile(
+        value: selected.contains(id),
+        onChanged: (on) => setState(() => on == true ? selected.add(id) : selected.remove(id)),
+        title: Text(title),
+        subtitle: Text(subtitle),
         controlAffinity: ListTileControlAffinity.leading,
         activeColor: AppColors.accent,
       );
 }
 
 class _EmptyHint extends StatelessWidget {
-  const _EmptyHint(this.text);
+  const _EmptyHint(this.text, {required this.onManage});
 
   final String text;
+  final VoidCallback onManage;
 
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
+            ),
+            TextButton(onPressed: onManage, child: const Text('إدارة الأجهزة')),
+          ],
+        ),
       );
 }
