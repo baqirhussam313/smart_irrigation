@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../core/app_exception.dart';
+import '../core/dropdown_utils.dart';
 import '../core/result.dart';
 import '../core/validators.dart';
 import '../models/ai_advice.dart';
@@ -35,6 +36,7 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   final _k = TextEditingController(text: '35');
   bool _saving = false;
   bool _suggesting = false;
+  String? _startFromId; // the "start from a plant" choice; an id, because the plant objects are replaced on every reload
   PlantAdvice? _suggestion; // shown with its banner; the fields below stay editable and unsaved
 
   @override
@@ -48,6 +50,7 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   /// Copies the soil needs of an existing plant. Kc is never copied: the user must enter it.
   void _prefill(Plant plant) {
     setState(() {
+      _startFromId = plant.id;
       _moistureMin.text = plant.moistureMin.toString();
       _moistureTarget.text = plant.moistureTarget.toString();
       _n.text = plant.nitrogen.toString();
@@ -126,7 +129,8 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final existing = context.watch<PlantsProvider>().plants;
+    final existing = uniqueBy(context.watch<PlantsProvider>().plants, (p) => p.id);
+    final startFrom = validDropdownValue(_startFromId, [for (final p in existing) p.id]);
     return Scaffold(
       appBar: AppBar(title: const Text('نبات جديد')),
       body: SafeArea(
@@ -136,14 +140,19 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               if (existing.isNotEmpty) ...[
-                DropdownButtonFormField<Plant>(
+                DropdownButtonFormField<String>(
+                  // New key whenever the choices change, so a plant that disappeared can no longer stay selected.
+                  key: ValueKey('start-from-${existing.map((p) => p.id).join(',')}-$startFrom'),
+                  initialValue: startFrom,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'ابدأ من نبات جاهز (اختياري)',
                     helperText: 'يملأ احتياج الرطوبة والمغذيات فقط. معامل Kc تدخله أنت.',
                   ),
-                  items: [for (final p in existing) DropdownMenuItem(value: p, child: Text(p.nameAr))],
-                  onChanged: (p) {
-                    if (p != null) _prefill(p);
+                  items: [for (final p in existing) DropdownMenuItem(value: p.id, child: Text(p.nameAr))],
+                  onChanged: (id) {
+                    final plant = existing.where((p) => p.id == id).firstOrNull;
+                    if (plant != null) _prefill(plant);
                   },
                 ),
                 const SizedBox(height: 16),

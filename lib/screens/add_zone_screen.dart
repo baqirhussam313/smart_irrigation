@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
+import '../core/dropdown_utils.dart';
 import '../core/validators.dart';
 import '../models/irrigation_advice.dart';
 import '../models/plant.dart';
@@ -83,6 +84,9 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
     setState(() => _saving = true);
     final zones = context.read<ZonesProvider>();
     final area = parseNumber(_area.text)!;
+    // Never send a plant that is no longer in the list (it was deleted while the form was open).
+    final known = context.read<PlantsProvider>().plants.map((p) => p.id).toList();
+    final plantId = known.isEmpty ? _plantId : validDropdownValue(_plantId, known);
     final location = _ownLocation
         ? ZoneLocation(latitude: parseNumber(_lat.text)!, longitude: parseNumber(_lon.text)!)
         : null;
@@ -92,7 +96,7 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
             name: _name.text.trim(),
             areaM2: area,
             irrigationType: _type,
-            plantId: _plantId,
+            plantId: plantId,
             sensorIds: _sensors.toList(),
             pumpIds: _pumps.toList(),
             location: location,
@@ -103,7 +107,7 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
             name: _name.text.trim(),
             areaM2: area,
             irrigationType: _type,
-            plantId: _plantId,
+            plantId: plantId,
             sensorIds: _sensors.toList(),
             pumpIds: _pumps.toList(),
             location: location,
@@ -122,7 +126,8 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
   @override
   Widget build(BuildContext context) {
     final devices = context.watch<DevicesProvider>();
-    final plants = context.watch<PlantsProvider>().plants;
+    final plants = uniqueBy(context.watch<PlantsProvider>().plants, (p) => p.id);
+    final plantValue = validDropdownValue(_plantId, [for (final p in plants) p.id]);
     final zoneId = widget.zone?.id;
     // Free hardware, plus what already belongs to this zone when editing.
     final sensors = devices.sensors.where((s) => s.zoneId == null || s.zoneId == zoneId).toList();
@@ -143,8 +148,10 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                key: ValueKey('plant-$_plantId-${plants.length}'),
-                initialValue: plants.any((p) => p.id == _plantId) ? _plantId : null,
+                // New key whenever the choices or the selection change: a plant that vanished or was replaced
+                // by another one cannot stay selected.
+                key: ValueKey('plant-$plantValue-${plants.map((p) => p.id).join(',')}'),
+                initialValue: plantValue,
                 isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'النبات',
