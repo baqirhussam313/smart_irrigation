@@ -1190,7 +1190,7 @@ class MockApiService implements IrrigationApi {
           potassium: 38,
         ),
         confidence: AdviceConfidence.medium,
-        kcNoteAr: 'اقتراح من الذكاء الاصطناعي، غير موثّق (AI suggestion, not verified)',
+        kcNoteAr: 'اقتراح من الذكاء الاصطناعي، غير موثّق',
         isTemplate: false,
       );
 
@@ -1203,6 +1203,9 @@ class MockApiService implements IrrigationApi {
     final plant = _plantById(plantId);
     if (plant == null) {
       return _refuse(const AppException(AppErrorType.notFound, 'النبات المطلوب غير موجود.', code: 'plant_not_found', statusCode: 404));
+    }
+    if (!_zones.values.any((z) => z.plantId == plantId)) {
+      return _refuse(const AppException(AppErrorType.refused, 'اربط هذه النبتة بمجموعة أولاً', code: 'plant_not_linked', statusCode: 409));
     }
     return _respond(() => _advice[plantId] = _cannedAdvice(plant.nameAr, id: 'a${(++_adviceSeq).toString().padLeft(11, '0')}', plantId: plantId));
   }

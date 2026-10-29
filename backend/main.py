@@ -347,12 +347,15 @@ def create_app(
         advisor.require_enabled()
         return await run_in_threadpool(advisor.suggest_for_new_plant, body.name_ar, body.name_en, body.scientific_name)
 
-    @api.get("/plants/{plant_id}/advice", response_model=PlantAdviceInfo | None)
-    def latest_plant_advice(plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")) -> dict | None:
+    @api.get("/plants/{plant_id}/advice", response_model=PlantAdviceInfo)
+    def latest_plant_advice(plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")) -> dict:
         if not controller.plant_exists(plant_id):
             raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
         advisor.require_enabled()
-        return advisor.latest_plant_advice(plant_id)
+        advice = advisor.latest_plant_advice(plant_id)
+        if advice is None:  # a 404 with a JSON error, never a bare `null` body
+            raise ApiError(404, "advice_not_found", "لا توجد نصيحة لهذه النبتة بعد.")
+        return advice
 
     @api.post("/plants/{plant_id}/advice/generate", response_model=PlantAdviceInfo)
     async def generate_plant_advice(plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")) -> dict:

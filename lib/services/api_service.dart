@@ -272,8 +272,9 @@ class ApiService implements IrrigationApi {
   Future<Result<PlantAdvice?>> getPlantAdvice(String plantId) async {
     final raw = await _http.get('/api/plants/$plantId/advice');
     return switch (raw) {
+      // 404 means "nothing generated yet" (or a plant no zone uses): not an error for the screen.
+      Failure(:final error) when error.type == AppErrorType.notFound => const Result.success(null),
       Failure(:final error) => Result.failure(error),
-      Success(:final value) when value == null => const Result.success(null),
       Success(:final value) => _safe<PlantAdvice?>(() => PlantAdvice.fromJson(asMap(value))),
     };
   }

@@ -68,6 +68,9 @@ ESTIMATED_NOTE_AR = (
 NO_AI_YET_TEXT = "الري التلقائي متوقف. يمكنك تفعيله من تفاصيل المجموعة."
 
 
+PLANT_NOT_LINKED_AR = "اربط هذه النبتة بمجموعة أولاً"
+
+
 @dataclass(frozen=True)
 class CommandOutcome:
     ok: bool
@@ -1025,8 +1028,12 @@ class SystemController:
         with self.lock:
             row = self.store.get_plant(plant_id)
             if row is None:
+                if plant_id in rules.PLANT_TEMPLATES:  # a template no zone has used yet is not stored
+                    raise ApiError(409, "plant_not_linked", PLANT_NOT_LINKED_AR)
                 raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
             zones = [z for z in self.store.list_zones() if z["plant_id"] == plant_id]
+            if not zones:
+                raise ApiError(409, "plant_not_linked", PLANT_NOT_LINKED_AR)
             return self._plant_api(row), zones
 
     def plant_exists(self, plant_id: str) -> bool:

@@ -72,13 +72,15 @@ class PlantsScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    'Kc من اقتراح الذكاء الاصطناعي، غير موثّق (AI suggestion, not verified)',
+                    'معامل Kc من اقتراح الذكاء الاصطناعي، غير موثّق',
                     key: ValueKey('kc-unverified-${plant.id}'),
                     style: textTheme.bodySmall?.copyWith(color: AppColors.warning),
                   ),
                 ),
               const SizedBox(height: 8),
-              GlowCard(child: PlantAdvicePanel(plantId: plant.id)),
+              GlowCard(
+                child: PlantAdvicePanel(plantId: plant.id, linked: zones.zonesUsing(plant.id).isNotEmpty),
+              ),
               const SizedBox(height: 12),
             ],
           const SizedBox(height: 8),

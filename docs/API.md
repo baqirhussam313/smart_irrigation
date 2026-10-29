@@ -328,11 +328,11 @@ Suggestions for the add-plant form. Nothing is stored. Once per name per 24 h (`
 ### `POST /api/plants/{id}/advice/generate`
 Once per plant per 24 h (a failed call does not use the quota). Returns `summary_ar` (max 300 chars), `watering_notes_ar`,
 `fertilizer_notes_ar`, `warning_signs_ar`, optional `suggested` (`kc`, `moisture_min`, `moisture_target`, `nitrogen`,
-`phosphorus`, `potassium`) with `confidence` low/medium/high, and `kc_note_ar` ("AI suggestion, not verified").
+`phosphorus`, `potassium`) with `confidence` low/medium/high, and `kc_note_ar` ("اقتراح من الذكاء الاصطناعي، غير موثّق").
 Stored as `status: "pending"`; the plant is not changed.
 
 ### `GET /api/plants/{id}/advice`
-The latest advice of the plant, or `null`.
+The latest advice of the plant, or `404 advice_not_found` when none was generated yet. `POST ./advice/generate` on a plant no zone uses (or an unused template) answers `409 plant_not_linked`: "اربط هذه النبتة بمجموعة أولاً".
 
 ### `POST /api/plants/{id}/advice/{advice_id}/approve` · `.../reject`
 `approve` writes the suggested values to `plant_overrides` and one `plant_audit` row per value (old value, new value, who),

@@ -34,7 +34,7 @@ Transport = Callable[[str, str, dict, float], str]
 
 DISABLED_MESSAGE_AR = "المستشار غير مفعّل"
 DISCLAIMER_AR = "اقتراح من الذكاء الاصطناعي، راجع المختص قبل التطبيق"
-KC_NOTE_AR = "اقتراح من الذكاء الاصطناعي، غير موثّق (AI suggestion, not verified)"
+KC_NOTE_AR = "اقتراح من الذكاء الاصطناعي، غير موثّق"
 FALLBACK_SUMMARY_AR = "تعذّر الحصول على نصيحة الذكاء الاصطناعي الآن. استخدم القيم الحالية وراجع مختصاً زراعياً."
 FALLBACK_NOTE_AR = "لا توجد نصيحة متاحة حالياً."
 

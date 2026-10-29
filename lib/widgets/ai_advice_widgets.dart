@@ -39,7 +39,7 @@ class AiBanner extends StatelessWidget {
 /// Arabic message for an advisor failure; "المستشار غير مفعّل" when the backend has no key.
 String advisorErrorText(AppException error) => switch (error.code) {
       'advisor_disabled' => aiDisabledAr,
-      'plant_not_found' => 'اختر هذا النبات لإحدى المجموعات أولاً ليصبح متاحاً للاستشارة.',
+      'plant_not_linked' || 'plant_not_found' => 'اربط هذه النبتة بمجموعة أولاً',
       _ => error.message,
     };
 
@@ -71,9 +71,12 @@ String _fmt(double v) => v == v.roundToDouble() ? v.round().toString() : v.toStr
 
 /// "نصائح الذكاء الاصطناعي" for one plant: advice text, and suggested values the user approves or rejects.
 class PlantAdvicePanel extends StatefulWidget {
-  const PlantAdvicePanel({super.key, required this.plantId});
+  const PlantAdvicePanel({super.key, required this.plantId, this.linked = true});
 
   final String plantId;
+
+  /// False when no zone uses this plant: the button then explains what to do instead of calling the server.
+  final bool linked;
 
   @override
   State<PlantAdvicePanel> createState() => _PlantAdvicePanelState();
@@ -81,6 +84,7 @@ class PlantAdvicePanel extends StatefulWidget {
 
 class _PlantAdvicePanelState extends State<PlantAdvicePanel> {
   String get plantId => widget.plantId;
+  bool _showNotLinked = false;
 
   @override
   void initState() {
@@ -133,11 +137,17 @@ class _PlantAdvicePanelState extends State<PlantAdvicePanel> {
             else
               TextButton(
                 key: ValueKey('ai-advice-button-$plantId'),
-                onPressed: () => advisor.generate(plantId),
+                onPressed: widget.linked ? () => advisor.generate(plantId) : () => setState(() => _showNotLinked = true),
                 child: Text(advice == null ? 'احصل على نصيحة' : 'نصيحة جديدة'),
               ),
           ],
         ),
+        if (_showNotLinked && !widget.linked)
+          Text(
+            'اربط هذه النبتة بمجموعة أولاً',
+            key: const ValueKey('ai-not-linked'),
+            style: textTheme.bodyMedium?.copyWith(color: AppColors.warning),
+          ),
         if (error != null) _AdvisorError(error),
         if (advice != null) ...[
           const SizedBox(height: 8),

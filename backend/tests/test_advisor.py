@@ -67,13 +67,17 @@ def make_ai_client(tmp_path, clock):
         c.close()
 
 
-def new_plant(client: TestClient, **extra) -> dict:
+def new_plant(client: TestClient, link: bool = True, **extra) -> dict:
+    """A plant, by default chosen for the main zone (the advisor only advises plants some zone uses)."""
     body = {
         "name_ar": "نعناع", "kc": 0.9, "kc_source_note": "FAO-56", "moisture_min": 40, "moisture_target": 70,
         "nitrogen": 60, "phosphorus": 30, "potassium": 40, **extra,
     }
     response = client.post("/api/plants", json=body, headers=ADMIN)
     assert response.status_code == 201, response.text
+    if link:
+        linked = client.patch("/api/zones/1", json={"plant_id": response.json()["id"]}, headers=ADMIN)
+        assert linked.status_code == 200, linked.text
     return response.json()
 
 
@@ -159,7 +163,7 @@ def test_generate_stores_pending_and_changes_nothing(make_ai_client):
     body = response.json()
     assert body["status"] == "pending" and body["source"] == "ai" and body["confidence"] == "medium"
     assert body["suggested"]["kc"] == 0.8 and len(body["summary_ar"]) <= 300
-    assert "غير موثّق" in body["kc_note_ar"] and "AI suggestion, not verified" in body["kc_note_ar"]
+    assert body["kc_note_ar"] == "اقتراح من الذكاء الاصطناعي، غير موثّق" and "AI suggestion" not in body["kc_note_ar"]
     assert plant_of(c, plant["id"]) == before  # a suggestion alone never changes plant data
     assert fake.calls[0]["timeout"] == 8.0
     assert c.get(f"/api/plants/{plant['id']}/advice", headers=ADMIN).json()["id"] == body["id"]
@@ -235,6 +239,40 @@ def test_approval_that_breaks_a_rule_is_refused_and_changes_nothing(make_ai_clie
     assert c.get(f"/api/plants/{plant['id']}/advice", headers=ADMIN).json()["status"] == "pending"
 
 
+# ------------------------------------------------------------------ plants no zone uses
+
+
+def test_unlinked_plant_gets_a_clear_arabic_refusal_not_a_generic_error(make_ai_client):
+    fake = FakeGemini()
+    c = make_ai_client(fake)
+    stored = new_plant(c, link=False)  # a plant of the user that no zone uses
+    for plant_id in (stored["id"], "jasmine"):  # ... and a built-in template nobody has chosen yet
+        response = generate(c, plant_id)
+        assert response.status_code == 409
+        assert response.json()["error"] == {"code": "plant_not_linked", "message": "اربط هذه النبتة بمجموعة أولاً"}
+    assert fake.calls == []  # nothing was sent to Gemini
+    assert c.app.state.db.query("SELECT * FROM plant_advice") == []
+    # Looking up stored advice for such a plant is a clean 404 with a JSON error body.
+    lookup = c.get(f"/api/plants/{stored['id']}/advice", headers=ADMIN)
+    assert lookup.status_code == 404 and lookup.json()["error"]["code"] == "advice_not_found"
+    # Once a zone uses the plant, advice works.
+    c.patch("/api/zones/1", json={"plant_id": stored["id"]}, headers=ADMIN)
+    assert generate(c, stored["id"]).status_code == 200
+
+
+def test_unknown_plant_is_still_not_found(make_ai_client):
+    c = make_ai_client(FakeGemini())
+    assert generate(c, "no_such_plant").status_code == 404
+
+
+def test_advice_text_shown_to_the_user_has_no_english_labels(make_ai_client):
+    c = make_ai_client(FakeGemini())
+    plant = new_plant(c)
+    body = generate(c, plant["id"]).json()
+    shown = " ".join(str(body[k]) for k in ("kc_note_ar", "disclaimer_ar", "summary_ar"))
+    assert not any("a" <= ch.lower() <= "z" for ch in body["kc_note_ar"] + body["disclaimer_ar"]), shown
+
+
 # ------------------------------------------------------------------ invalid output
 
 
@@ -260,7 +298,8 @@ def test_invalid_output_is_rejected_and_nothing_is_stored(make_ai_client, reply)
     body = response.json()
     assert body["status"] == "fallback" and body["source"] == "template" and body["id"] is None and body["suggested"] is None
     assert c.app.state.db.query("SELECT * FROM plant_advice") == []
-    assert c.get(f"/api/plants/{plant['id']}/advice", headers=ADMIN).json() is None
+    missing = c.get(f"/api/plants/{plant['id']}/advice", headers=ADMIN)
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "advice_not_found"  # JSON error, never a bare null
     assert plant_of(c, plant["id"]) == before
     status = c.app.state.db.query("SELECT status FROM ai_calls")[-1]["status"]
     assert status in {"invalid_output"}
@@ -298,12 +337,14 @@ def test_slow_transport_hits_the_hard_deadline(make_ai_client):
 def test_plant_advice_once_per_plant_per_24_hours(make_ai_client, clock):
     fake = FakeGemini()
     c = make_ai_client(fake)
-    one, two = new_plant(c), new_plant(c, name_ar="ريحان")
+    one, two = new_plant(c), new_plant(c, name_ar="ريحان", link=False)
     assert generate(c, one["id"]).status_code == 200
     again = generate(c, one["id"])
     assert again.status_code == 429 and again.json()["error"]["code"] == "ai_rate_limited"
+    c.patch("/api/zones/1", json={"plant_id": two["id"]}, headers=ADMIN)
     assert generate(c, two["id"]).status_code == 200  # another plant is independent
     assert len(fake.calls) == 2
+    c.patch("/api/zones/1", json={"plant_id": one["id"]}, headers=ADMIN)
     clock.advance(24 * 3600 + 1)
     assert generate(c, one["id"]).status_code == 200
     assert len(fake.calls) == 3

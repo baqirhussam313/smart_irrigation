@@ -1,5 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:smart_irrigation/core/http_client.dart';
+import 'package:smart_irrigation/services/api_service.dart';
 import 'package:smart_irrigation/app/app.dart';
 import 'package:smart_irrigation/core/app_exception.dart';
 import 'package:smart_irrigation/core/result.dart';
@@ -29,6 +35,16 @@ class _DisabledAdvisorMock extends MockApiService {
       const Result.failure(_off);
   @override
   Future<Result<AiExplanation>> getZoneExplanation(int zoneId) async => const Result.failure(_off);
+}
+
+/// A server that refuses advice for a plant no zone uses, the way the real one does.
+class _UnlinkedRefusalMock extends MockApiService {
+  _UnlinkedRefusalMock() : super(latency: Duration.zero);
+
+  @override
+  Future<Result<PlantAdvice>> generatePlantAdvice(String plantId) async => const Result.failure(
+        AppException(AppErrorType.refused, 'اربط هذه النبتة بمجموعة أولاً', code: 'plant_not_linked', statusCode: 409),
+      );
 }
 
 late MockApiService _mock;
@@ -78,7 +94,9 @@ void main() {
     expect(find.text(aiBannerAr), findsWidgets);
     expect(find.byKey(const ValueKey('ai-suggestions')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-kc-note')), findsOneWidget);
-    expect(find.textContaining('AI suggestion, not verified'), findsOneWidget);
+    expect(find.text('اقتراح من الذكاء الاصطناعي، غير موثّق'), findsOneWidget);
+    expect(find.textContaining('AI suggestion'), findsNothing);
+    expect(find.textContaining('not verified'), findsNothing);
     // Suggested, but the plant itself is untouched.
     expect((await _bermuda()).kc, isNull);
     expect(find.byKey(const ValueKey('kc-unverified-bermuda')), findsNothing);
@@ -137,6 +155,59 @@ void main() {
     expect(find.text(aiDisabledAr), findsWidgets);
     expect(find.byKey(const ValueKey('ai-suggestions')), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an unlinked plant says "اربط هذه النبتة بمجموعة أولاً" and never "استجابة غير متوقعة"', (tester) async {
+    await _boot(tester);
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+    // jasmine is a template no zone uses.
+    await _tap(tester, find.byKey(const ValueKey('ai-advice-button-jasmine')));
+    expect(find.byKey(const ValueKey('ai-not-linked')), findsOneWidget);
+    expect(find.text('اربط هذه النبتة بمجموعة أولاً'), findsOneWidget);
+    expect(find.textContaining('استجابة غير متوقعة'), findsNothing);
+    expect(find.byKey(const ValueKey('ai-suggestions')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the server refusal plant_not_linked is shown in Arabic, not as an unexpected response', (tester) async {
+    await _boot(tester, mock: _UnlinkedRefusalMock.new);
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+    await _tap(tester, find.byKey(const ValueKey('ai-advice-button-bermuda')));
+    expect(find.byKey(const ValueKey('ai-error')), findsOneWidget);
+    expect(find.text('اربط هذه النبتة بمجموعة أولاً'), findsOneWidget);
+    expect(find.textContaining('استجابة غير متوقعة'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  group('ApiService over HTTP', () {
+    ApiService build(MockClient client) => ApiService(
+          ApiHttpClient(baseUrl: () => 'http://10.0.2.2:8000', apiKey: () async => 'k' * 30, client: client),
+        );
+
+    test('advice 404 (none generated yet) is "no advice", not an unexpected response', () async {
+      final api = build(MockClient((request) async => http.Response(
+            jsonEncode({'error': {'code': 'advice_not_found', 'message': 'لا توجد نصيحة لهذه النبتة بعد.'}}),
+            404,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          )));
+      final result = await api.getPlantAdvice('p_1');
+      expect(result.isSuccess, isTrue);
+      expect(result.valueOrNull, isNull);
+    });
+
+    test('generate on an unlinked plant fails with the Arabic server message and code', () async {
+      final api = build(MockClient((request) async => http.Response(
+            jsonEncode({'error': {'code': 'plant_not_linked', 'message': 'اربط هذه النبتة بمجموعة أولاً'}}),
+            409,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          )));
+      final error = (await api.generatePlantAdvice('p_1')).errorOrNull!;
+      expect(error.code, 'plant_not_linked');
+      expect(error.message, 'اربط هذه النبتة بمجموعة أولاً');
+      expect(error.type, isNot(AppErrorType.invalidResponse));
+    });
   });
 
   test('the mock report summary is canned Arabic text for the requested range', () async {
