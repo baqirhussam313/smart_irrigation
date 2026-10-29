@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 
 import '../core/app_exception.dart';
 import '../core/result.dart';
+import '../models/ai_advice.dart';
 import '../models/plant.dart';
 import '../models/weekly_stats.dart';
 
@@ -32,6 +33,7 @@ class ReportService {
     required WeeklyStats stats,
     Plant? plant,
     required bool mockMode,
+    AiReportSummary? summary,
     DateTime? now,
   }) async {
     try {
@@ -59,6 +61,17 @@ class ReportService {
           build: (context) => [
             _intro(stats, plant, mockMode),
             pw.SizedBox(height: 16),
+            if (summary != null) ...[
+              _sectionTitle('ملخص الاستدامة'),
+              pw.SizedBox(height: 6),
+              pw.Text(summary.textAr),
+              pw.SizedBox(height: 4),
+              pw.Text(
+                summary.isTemplate ? 'نص آلي ثابت مبني على أرقام التقرير.' : aiBannerAr,
+                style: const pw.TextStyle(fontSize: 9, color: _grey),
+              ),
+              pw.SizedBox(height: 16),
+            ],
             _summaryTable(stats),
             pw.SizedBox(height: 18),
             _sectionTitle('استهلاك المياه (لتر) — ${stats.range.labelAr}'),

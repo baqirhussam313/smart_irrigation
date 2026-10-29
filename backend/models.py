@@ -20,6 +20,7 @@ SensorKind = Literal["moisture", "npk", "temperature", "water_level"]
 MOISTURE_MIN, MOISTURE_MAX = 0.0, 100.0
 NPK_MIN, NPK_MAX = 0.0, 1999.0  # mg/kg, the measuring range of common soil NPK probes
 SOIL_TEMP_MIN, SOIL_TEMP_MAX = -20.0, 70.0
+AI_KC_NOTE = "اقتراح من الذكاء الاصطناعي، غير موثّق"  # kc_source_note written when an approved AI Kc is applied
 KC_MIN, KC_MAX = 0.05, 1.5  # crop coefficient range (FAO-56 tables stay inside it)
 MAX_AREA_M2 = 1_000_000.0
 
@@ -308,6 +309,7 @@ class Plant(BaseModel):
     scientific_name: str
     kc: float | None = None
     kc_source_note: str | None = None
+    kc_ai_unverified: bool = False  # True when the Kc came from an approved AI suggestion nobody verified
     template_id: str | None = None
     moisture_min: float
     moisture_target: float
@@ -623,4 +625,66 @@ class OverviewResponse(BaseModel):
     total_water_saved_liters: float
     volumes_estimated: bool
     estimated_note_ar: str | None = None
+    generated_at: datetime
+
+
+# ---------------------------------------------------------------- AI advisor (text and pending suggestions only)
+
+
+class SuggestedValues(BaseModel):
+    kc: float | None = None
+    moisture_min: float | None = None
+    moisture_target: float | None = None
+    nitrogen: float | None = None
+    phosphorus: float | None = None
+    potassium: float | None = None
+
+
+class PlantAdviceInfo(BaseModel):
+    id: str | None = None  # None for a template fallback, which is never stored
+    plant_id: str | None = None
+    status: Literal["pending", "approved", "rejected", "superseded", "fallback"]
+    summary_ar: str
+    watering_notes_ar: str
+    fertilizer_notes_ar: str
+    warning_signs_ar: str
+    suggested: SuggestedValues | None = None
+    confidence: Literal["low", "medium", "high"] | None = None
+    kc_note_ar: str | None = None  # shown next to a suggested Kc
+    source: Literal["ai", "template"]
+    disclaimer_ar: str
+    created_at: datetime
+
+
+class PlantSuggestRequest(StrictModel):
+    name_ar: str = Field(min_length=1, max_length=80)
+    name_en: str = Field(default="", max_length=80)
+    scientific_name: str = Field(default="", max_length=120)
+
+
+class AdviceDecision(BaseModel):
+    advice: PlantAdviceInfo
+    plant: Plant | None = None
+    applied: list[str] = []
+    skipped: list[str] = []
+
+
+class AiStatus(BaseModel):
+    enabled: bool
+    message_ar: str | None = None
+
+
+class AiExplanation(BaseModel):
+    zone_id: int
+    text_ar: str
+    source: Literal["ai", "template"]
+    cached: bool
+    disclaimer_ar: str
+    generated_at: datetime
+
+
+class AiReportSummary(BaseModel):
+    range: StatsRange
+    text_ar: str
+    source: Literal["ai", "template"]
     generated_at: datetime

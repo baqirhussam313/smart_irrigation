@@ -20,10 +20,17 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from advisor import DISABLED_MESSAGE_AR, Advisor, Transport
 from config import Settings
 from controller import CommandOutcome, SystemController
 from db import Database
 from models import (
+    AdviceDecision,
+    AiExplanation,
+    AiReportSummary,
+    AiStatus,
+    PlantAdviceInfo,
+    PlantSuggestRequest,
     ActivePlantRequest,
     Alert,
     CommandResult,
@@ -109,6 +116,7 @@ def create_app(
     clock: Callable[[], datetime] | None = None,
     weather_fetcher: Fetcher | None = None,
     classifier: LeafDiseaseClassifier | None = None,
+    gemini_transport: Transport | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     clock = clock or _utcnow
@@ -117,6 +125,7 @@ def create_app(
     weather = WeatherService(settings, clock, weather_fetcher)
     controller = SystemController(settings, clock, weather, audit, db)
     leaf_classifier: LeafDiseaseClassifier = classifier or MockLeafClassifier()
+    advisor = Advisor(settings, db, clock, audit, gemini_transport)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
     limiter = IpRateLimiter(settings.rate_limit, exempt_paths=exempt)
@@ -170,6 +179,7 @@ def create_app(
     app.state.pair_limiter = pair_limiter
     app.state.key_limiter = key_limiter
     app.state.audit = audit
+    app.state.advisor = advisor
 
     # ------------------------------------------------------------ middleware
 
@@ -325,6 +335,66 @@ def create_app(
         zone = controller.require_zone(body.zone_id)
         outcome = controller.set_active_plant(zone["id"], body.plant_id, "admin", client_ip(request))
         return result(outcome, zone["id"])
+
+    # --- AI advisor: text and pending suggestions only. Nothing here starts, stops or limits a pump.
+
+    @api.get("/ai/status", response_model=AiStatus)
+    def ai_status() -> AiStatus:
+        return AiStatus(enabled=advisor.enabled, message_ar=None if advisor.enabled else DISABLED_MESSAGE_AR)
+
+    @api.post("/plants/suggest", response_model=PlantAdviceInfo)
+    async def suggest_plant(body: PlantSuggestRequest) -> dict:
+        advisor.require_enabled()
+        return await run_in_threadpool(advisor.suggest_for_new_plant, body.name_ar, body.name_en, body.scientific_name)
+
+    @api.get("/plants/{plant_id}/advice", response_model=PlantAdviceInfo | None)
+    def latest_plant_advice(plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")) -> dict | None:
+        if not controller.plant_exists(plant_id):
+            raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+        advisor.require_enabled()
+        return advisor.latest_plant_advice(plant_id)
+
+    @api.post("/plants/{plant_id}/advice/generate", response_model=PlantAdviceInfo)
+    async def generate_plant_advice(plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$")) -> dict:
+        advisor.require_enabled()
+        plant, zones = controller.plant_for_advice(plant_id)
+        return await run_in_threadpool(advisor.generate_plant_advice, plant, zones)
+
+    @api.post("/plants/{plant_id}/advice/{advice_id}/approve", response_model=AdviceDecision)
+    def approve_plant_advice(
+        request: Request,
+        plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$"),
+        advice_id: str = Path(pattern=r"^[a-f0-9]{12}$"),
+    ) -> dict:
+        plant = next((p for p in controller.plants_view() if p["id"] == plant_id), None)
+        if plant is None:
+            raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+
+        def apply(changes: dict) -> None:
+            controller.update_plant(plant_id, PlantUpdate(**changes), "admin", client_ip(request))
+
+        advice, applied, skipped = advisor.approve(plant_id, advice_id, plant, apply)
+        fresh = next((p for p in controller.plants_view() if p["id"] == plant_id), None)
+        return {"advice": advice, "plant": fresh, "applied": applied, "skipped": skipped}
+
+    @api.post("/plants/{plant_id}/advice/{advice_id}/reject", response_model=AdviceDecision)
+    def reject_plant_advice(
+        plant_id: str = Path(pattern=r"^[a-z0-9_]{1,32}$"), advice_id: str = Path(pattern=r"^[a-f0-9]{12}$")
+    ) -> dict:
+        return {"advice": advisor.reject(plant_id, advice_id), "plant": None, "applied": [], "skipped": []}
+
+    @api.get("/zones/{zone_id}/ai-explanation", response_model=AiExplanation)
+    async def zone_ai_explanation(zone_id: int = Path(ge=1)) -> dict:
+        controller.require_zone(zone_id)
+        advisor.require_enabled()
+        if controller.weather_sync:
+            await weather.refresh(location=controller.zone_location(controller.require_zone(zone_id)))
+        return await run_in_threadpool(advisor.explain_zone, zone_id, lambda: controller.decision_context(zone_id))
+
+    @api.get("/summary/ai-text", response_model=AiReportSummary)
+    async def summary_ai_text(range: StatsRange = Query("daily")) -> dict:  # noqa: A002
+        data = await run_in_threadpool(controller.summary, range)
+        return await run_in_threadpool(advisor.report_summary, data)
 
     # --- statistics, weather, alerts
 

@@ -91,6 +91,12 @@ def _env_int(name: str, default: int) -> int:
         raise ConfigError(f"{name} must be an integer") from exc
 
 
+def _clean_optional_key(raw: str | None) -> str:
+    """The optional Gemini key: blank or a placeholder means 'not configured'."""
+    value = (raw or "").strip()
+    return "" if value.lower() in _PLACEHOLDER_SECRETS else value
+
+
 def _resolve_path(raw: str | None, default: Path) -> Path:
     if raw is None or raw.strip() == "":
         return default
@@ -121,6 +127,10 @@ class Settings:
     tz_offset_hours: float = 3.0
     enable_docs: bool = True
     max_upload_bytes: int = 5 * 1024 * 1024
+    # Optional Gemini advisor (text and suggestions only). Empty key = every advisor feature is disabled.
+    gemini_api_key: str = field(default="", repr=False)
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = 8.0
 
     def __post_init__(self) -> None:
         self.validate()
@@ -149,6 +159,8 @@ class Settings:
             raise ConfigError("SENSOR_OFFLINE_MINUTES is too small.")
         if self.tick_seconds <= 0:
             raise ConfigError("TICK_SECONDS must be positive.")
+        if self.gemini_timeout_seconds <= 0:
+            raise ConfigError("GEMINI_TIMEOUT_SECONDS must be positive.")
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "Settings":
@@ -177,4 +189,7 @@ class Settings:
             background_loop=_env_bool("BACKGROUND_LOOP", True),
             tz_offset_hours=_env_float("TZ_OFFSET_HOURS", 3.0),
             enable_docs=_env_bool("ENABLE_DOCS", True),
+            gemini_api_key=_clean_optional_key(os.getenv("GEMINI_API_KEY")),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
+            gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", 8.0),
         )

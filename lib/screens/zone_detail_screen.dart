@@ -5,6 +5,7 @@ import '../app/theme.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
+import '../widgets/ai_advice_widgets.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/irrigation_advice_card.dart';
 import '../widgets/moisture_gauge.dart';
@@ -116,6 +117,12 @@ class ZoneDetailScreen extends StatelessWidget {
               ),
               const SectionTitle('وقت الري المناسب', icon: Icons.schedule_rounded),
               GlowCard(child: IrrigationAdviceCard(advice: overview.advice)),
+              const SectionTitle('شرح الذكاء الاصطناعي', icon: Icons.auto_awesome_rounded),
+              GlowCard(child: ZoneExplanationPanel(zoneId: zoneId)),
+              if (zone.plantId != null) ...[
+                const SectionTitle('نصائح الذكاء الاصطناعي', icon: Icons.eco_rounded),
+                GlowCard(child: PlantAdvicePanel(plantId: zone.plantId!)),
+              ],
               const SectionTitle('التحكم', icon: Icons.tune_rounded),
               GlowCard(child: ZoneControls(overview: overview)),
               const SectionTitle('إحصائيات آخر 7 أيام', icon: Icons.bar_chart_rounded),

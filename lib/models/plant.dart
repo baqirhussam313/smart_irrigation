@@ -15,6 +15,7 @@ class Plant {
     required this.potassium,
     required this.descriptionAr,
     this.kc,
+    this.kcAiUnverified = false,
   });
 
   final String id;
@@ -31,6 +32,9 @@ class Plant {
   /// Crop coefficient. Null until the user sets it (built-in templates start without one).
   final double? kc;
 
+  /// True when the Kc came from an approved AI suggestion that nobody verified.
+  final bool kcAiUnverified;
+
   factory Plant.fromJson(Map<String, dynamic> json) => Plant(
         id: asString(json['id']),
         nameAr: asString(json['name_ar']),
@@ -43,5 +47,6 @@ class Plant {
         potassium: asDouble(json['potassium']),
         descriptionAr: asString(json['description_ar']),
         kc: asDoubleOrNull(json['kc']),
+        kcAiUnverified: asBool(json['kc_ai_unverified']),
       );
 }

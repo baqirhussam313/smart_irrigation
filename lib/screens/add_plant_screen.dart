@@ -5,9 +5,12 @@ import '../app/theme.dart';
 import '../core/app_exception.dart';
 import '../core/result.dart';
 import '../core/validators.dart';
+import '../models/ai_advice.dart';
 import '../models/plant.dart';
 import '../models/zone.dart';
+import '../providers/advisor_provider.dart';
 import '../providers/plants_provider.dart';
+import '../widgets/ai_advice_widgets.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
 
@@ -31,6 +34,8 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
   final _p = TextEditingController(text: '25');
   final _k = TextEditingController(text: '35');
   bool _saving = false;
+  bool _suggesting = false;
+  PlantAdvice? _suggestion; // shown with its banner; the fields below stay editable and unsaved
 
   @override
   void dispose() {
@@ -49,6 +54,37 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
       _p.text = plant.phosphorus.toString();
       _k.text = plant.potassium.toString();
     });
+  }
+
+  /// Asks the advisor for values and puts them in the form. Nothing is saved until the user presses save.
+  Future<void> _suggest() async {
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      AppSnackbar.error(context, const AppException(AppErrorType.validation, 'أدخل اسم النبات أولاً.'));
+      return;
+    }
+    setState(() => _suggesting = true);
+    final result = await context.read<AdvisorProvider>().suggest(name);
+    if (!mounted) return;
+    setState(() => _suggesting = false);
+    switch (result) {
+      case Failure(:final error):
+        AppSnackbar.error(context, AppException(error.type, advisorErrorText(error), code: error.code));
+      case Success(:final value):
+        final v = value.suggested;
+        setState(() {
+          _suggestion = value;
+          if (v != null) {
+            if (v.kc != null) _kc.text = v.kc.toString();
+            if (v.kc != null) _kcNote.text = 'اقتراح من الذكاء الاصطناعي، غير موثّق';
+            if (v.moistureMin != null) _moistureMin.text = v.moistureMin.toString();
+            if (v.moistureTarget != null) _moistureTarget.text = v.moistureTarget.toString();
+            if (v.nitrogen != null) _n.text = v.nitrogen.toString();
+            if (v.phosphorus != null) _p.text = v.phosphorus.toString();
+            if (v.potassium != null) _k.text = v.potassium.toString();
+          }
+        });
+    }
   }
 
   Future<void> _save() async {
@@ -118,6 +154,32 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
                 decoration: const InputDecoration(labelText: 'اسم النبات'),
                 validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل اسم النبات.' : null,
               ),
+              OutlinedButton.icon(
+                key: const ValueKey('ai-suggest-button'),
+                onPressed: _suggesting ? null : _suggest,
+                icon: _suggesting
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.auto_awesome_rounded),
+                label: const Text('اقترح قيماً'),
+              ),
+              if (_suggestion != null) ...[
+                const SizedBox(height: 8),
+                const AiBanner(),
+                const SizedBox(height: 6),
+                Text(
+                  _suggestion!.isTemplate
+                      ? 'تعذّر الوصول إلى المستشار الآن. أدخل القيم يدوياً.'
+                      : '${_suggestion!.summaryAr}${_suggestion!.confidence == null ? '' : ' (الثقة: ${_suggestion!.confidence!.labelAr})'}',
+                  key: const ValueKey('ai-suggestion-summary'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+                ),
+                if (_suggestion!.kcNoteAr != null)
+                  Text(
+                    _suggestion!.kcNoteAr!,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.warning),
+                  ),
+              ],
+              const SizedBox(height: 12),
               _number(_kc, 'معامل المحصول Kc', 0.05, 1.5, helper: 'مطلوب. لا توجد قيمة افتراضية.'),
               const SizedBox(height: 8),
               TextFormField(

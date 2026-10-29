@@ -308,6 +308,46 @@ Dismisses an alert (`id` = 12 hex chars).
 
 Every command (`/mode`, `/pump*`, `/plants*`, `/zones*`, `/devices`, `/sensors`, `/pumps*`, `/settings/weather`, `/alerts/*/ack`, `/scan`, `/system/*`, `/mock/scenario`) and every AI or safety action is written to the audit log. Tokens are never logged.
 
+## Gemini advisor (`X-API-Key`)
+
+Explanations and *pending* suggestions only. The advisor module is never imported by the pump controller or the rules
+engine, and nothing it returns reaches a decision or a pump command (a test checks this statically).
+`GEMINI_API_KEY` comes from `backend/.env` and is optional: without it every endpoint below answers
+`503 advisor_disabled` ("المستشار غير مفعّل") except `GET /api/summary/ai-text`, which returns the static template text.
+The model name is `GEMINI_MODEL` (default `gemini-3.5-flash-lite`); calls time out after 8 s (`GEMINI_TIMEOUT_SECONDS`).
+Any failure, invalid JSON or out-of-range value falls back to a static Arabic message (`source: "template"`).
+Only the plant name, zone settings (irrigation type, area) and aggregated numbers are sent, coordinates rounded to one decimal.
+Every call is logged to the `ai_calls` table (feature, short input summary, status), never the key or the response.
+
+### `GET /api/ai/status`
+`{ "enabled": bool, "message_ar": str | null }`
+
+### `POST /api/plants/suggest` · body `{ "name_ar", "name_en"?, "scientific_name"? }`
+Suggestions for the add-plant form. Nothing is stored. Once per name per 24 h (`429 ai_rate_limited`).
+
+### `POST /api/plants/{id}/advice/generate`
+Once per plant per 24 h (a failed call does not use the quota). Returns `summary_ar` (max 300 chars), `watering_notes_ar`,
+`fertilizer_notes_ar`, `warning_signs_ar`, optional `suggested` (`kc`, `moisture_min`, `moisture_target`, `nitrogen`,
+`phosphorus`, `potassium`) with `confidence` low/medium/high, and `kc_note_ar` ("AI suggestion, not verified").
+Stored as `status: "pending"`; the plant is not changed.
+
+### `GET /api/plants/{id}/advice`
+The latest advice of the plant, or `null`.
+
+### `POST /api/plants/{id}/advice/{advice_id}/approve` · `.../reject`
+`approve` writes the suggested values to `plant_overrides` and one `plant_audit` row per value (old value, new value, who),
+through the same validated plant update the app uses (`422` and no change if min ≥ target). A Kc the user already entered
+stays the source of truth (`skipped: ["kc"]`); an approved Kc is saved with the note "اقتراح من الذكاء الاصطناعي، غير موثّق"
+and `kc_ai_unverified: true`. `reject` discards the suggestion.
+
+### `GET /api/zones/{id}/ai-explanation`
+Simple Arabic text on why the system acted or waited, from the decision log and the irrigation-timing advice.
+Cached 10 minutes per zone (`cached: true`).
+
+### `GET /api/summary/ai-text?range=daily|weekly`
+A short sustainability paragraph for the PDF. Every number in it must appear in `/api/summary`, otherwise the template text
+is returned (`source: "template"`).
+
 ## Device endpoints (`X-Device-Token`)
 
 ### `POST /api/device/readings`

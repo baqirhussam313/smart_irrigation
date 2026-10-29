@@ -27,6 +27,7 @@ from config import Settings
 from db import Database
 from mock_device import MockDevice
 from models import (
+    AI_KC_NOTE,
     LocationUpdate,
     PlantCreate,
     PlantUpdate,
@@ -629,6 +630,34 @@ class SystemController:
             view.update(zone_id=zone["id"], weather_available=available, weather_message_ar=message, generated_at=now)
             return view
 
+    def decision_context(self, zone_id: int) -> dict:
+        """Read-only minimal facts about a zone's recent decisions, for explanations. Changes nothing."""
+        with self.lock:
+            zone = self.require_zone(zone_id)
+            plant = self.store.get_plant(zone["plant_id"]) if zone["plant_id"] else None
+            reading = self.zone_reading(zone_id)
+            advice = self.irrigation_advice(zone_id)
+            decisions = self.store.list_decisions(zone_id, 5)
+            latest = decisions[0]["text_ar"] if decisions else "لم يتخذ النظام قراراً بعد."
+            return {
+                "zone": {"irrigation_type": zone["irrigation_type"], "auto_mode": zone["auto_mode"], "area_m2": zone["area_m2"]},
+                "plant": None if plant is None else {
+                    "name_ar": plant["name_ar"], "moisture_min": plant["moisture_min"],
+                    "moisture_target": plant["moisture_target"],
+                },
+                "latest_reading": None if reading is None else {
+                    k: reading.get(k) for k in ("moisture", "nitrogen", "phosphorus", "potassium", "soil_temperature")
+                },
+                "timing": {
+                    "allowed_now": advice["allowed_now"], "reason_ar": advice["reason_ar"], "season_ar": advice["season_ar"],
+                    "critical_override": advice["critical_override"], "frost_blocked": advice["frost_blocked"],
+                },
+                "recent_decisions": [
+                    {"text_ar": d["text_ar"], "code": d["code"], "timing_code": d.get("timing_code")} for d in decisions
+                ],
+                "fallback_text_ar": f"{latest} (التوقيت: {advice['reason_ar']})",
+            }
+
     # ------------------------------------------------------------ AI decisions (one per zone)
 
     def _ai(self, zone_id: int) -> dict:
@@ -900,7 +929,7 @@ class SystemController:
         return {
             "id": row["id"], "name_ar": row["name_ar"], "name_en": row["name_en"],
             "scientific_name": row["scientific_name"], "kc": row["kc"], "kc_source_note": row["kc_source_note"],
-            "template_id": row["template_id"], "moisture_min": row["moisture_min"],
+            "kc_ai_unverified": row["kc_source_note"] == AI_KC_NOTE, "template_id": row["template_id"], "moisture_min": row["moisture_min"],
             "moisture_target": row["moisture_target"], "nitrogen": row["nitrogen"],
             "phosphorus": row["phosphorus"], "potassium": row["potassium"],
             "description_ar": row["description_ar"], "active": active,
@@ -990,6 +1019,15 @@ class SystemController:
             self.store.update_plant(plant_id, **changes)
             self.audit.log(actor, "plant_update", "ok", ip=ip, params={"plant_id": plant_id, "fields": sorted(changes)})
             return self._plant_api(self.store.get_plant(plant_id))  # type: ignore[arg-type]
+
+    def plant_for_advice(self, plant_id: str) -> tuple[dict, list[dict]]:
+        """A stored plant and the zones that use it, for the advisor (read only)."""
+        with self.lock:
+            row = self.store.get_plant(plant_id)
+            if row is None:
+                raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
+            zones = [z for z in self.store.list_zones() if z["plant_id"] == plant_id]
+            return self._plant_api(row), zones
 
     def plant_exists(self, plant_id: str) -> bool:
         with self.lock:

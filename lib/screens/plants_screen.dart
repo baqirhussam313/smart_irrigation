@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../app/theme.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
+import '../widgets/ai_advice_widgets.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/leaf_scan_card.dart';
 import '../widgets/plant_card.dart';
@@ -67,6 +68,17 @@ class PlantsScreen extends StatelessWidget {
                 plant: plant,
                 zoneNames: [for (final z in zones.zonesUsing(plant.id)) z.name],
               ),
+              if (plant.kcAiUnverified)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'Kc من اقتراح الذكاء الاصطناعي، غير موثّق (AI suggestion, not verified)',
+                    key: ValueKey('kc-unverified-${plant.id}'),
+                    style: textTheme.bodySmall?.copyWith(color: AppColors.warning),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              GlowCard(child: PlantAdvicePanel(plantId: plant.id)),
               const SizedBox(height: 12),
             ],
           const SizedBox(height: 8),

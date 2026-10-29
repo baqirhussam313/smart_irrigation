@@ -160,7 +160,7 @@ def apply_security_headers(path: str, headers: Any) -> None:
 # ---------------------------------------------------------------- audit log
 
 _SENSITIVE_KEYS = {
-    "api_key", "x-api-key", "token", "device_token", "x-device-token", "password", "secret", "code", "pairing_code",
+    "api_key", "gemini_api_key", "x-api-key", "token", "device_token", "x-device-token", "password", "secret", "code", "pairing_code",
 }
 
 

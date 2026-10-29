@@ -87,7 +87,9 @@ class StatsProvider extends ChangeNotifier {
     _notify();
     try {
       final reports = _locator.reports;
-      final built = await reports.build(stats: data, plant: plant, mockMode: _locator.settings.mockMode);
+      // The AI paragraph is optional: when the advisor is off or the server is slow the PDF simply omits it.
+      final summary = (await _locator.api.getReportSummary(data.range)).valueOrNull;
+      final built = await reports.build(stats: data, plant: plant, mockMode: _locator.settings.mockMode, summary: summary);
       switch (built) {
         case Failure(:final error):
           return Result.failure(error);

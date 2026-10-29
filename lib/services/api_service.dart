@@ -4,6 +4,7 @@ import '../core/app_exception.dart';
 import '../core/http_client.dart';
 import '../core/json.dart';
 import '../core/result.dart';
+import '../models/ai_advice.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
 import '../models/irrigation_advice.dart';
@@ -55,6 +56,20 @@ abstract interface class IrrigationApi {
   });
   Future<Result<CommandResult>> syncSystem();
   Future<Result<CommandResult>> rebootHardware();
+
+  // ---- AI advisor: text and pending suggestions only. It never controls a pump.
+  // Every call fails with code `advisor_disabled` (message [aiDisabledAr]) when the backend has no Gemini key.
+
+  /// Suggested values for the add-plant form. Nothing is stored on the server.
+  Future<Result<PlantAdvice>> suggestPlant({required String nameAr, String nameEn = ''});
+  Future<Result<PlantAdvice>> generatePlantAdvice(String plantId);
+
+  /// The latest advice of a plant, or null when none was generated yet.
+  Future<Result<PlantAdvice?>> getPlantAdvice(String plantId);
+  Future<Result<AdviceDecision>> approvePlantAdvice(String plantId, String adviceId);
+  Future<Result<AdviceDecision>> rejectPlantAdvice(String plantId, String adviceId);
+  Future<Result<AiExplanation>> getZoneExplanation(int zoneId);
+  Future<Result<AiReportSummary>> getReportSummary(StatsRange range);
 
   Future<Result<List<Zone>>> getZones();
   Future<Result<ZonesSummary>> getSummary(StatsRange range);
@@ -242,6 +257,42 @@ class ApiService implements IrrigationApi {
         await _http.get('/api/zones/$zoneId/irrigation-advice'),
         (json) => IrrigationAdvice.fromJson(json, zoneId: zoneId),
       );
+
+  @override
+  Future<Result<PlantAdvice>> suggestPlant({required String nameAr, String nameEn = ''}) async => _parse(
+        await _http.post('/api/plants/suggest', body: {'name_ar': nameAr, 'name_en': nameEn}),
+        PlantAdvice.fromJson,
+      );
+
+  @override
+  Future<Result<PlantAdvice>> generatePlantAdvice(String plantId) async =>
+      _parse(await _http.post('/api/plants/$plantId/advice/generate'), PlantAdvice.fromJson);
+
+  @override
+  Future<Result<PlantAdvice?>> getPlantAdvice(String plantId) async {
+    final raw = await _http.get('/api/plants/$plantId/advice');
+    return switch (raw) {
+      Failure(:final error) => Result.failure(error),
+      Success(:final value) when value == null => const Result.success(null),
+      Success(:final value) => _safe<PlantAdvice?>(() => PlantAdvice.fromJson(asMap(value))),
+    };
+  }
+
+  @override
+  Future<Result<AdviceDecision>> approvePlantAdvice(String plantId, String adviceId) async =>
+      _parse(await _http.post('/api/plants/$plantId/advice/$adviceId/approve'), AdviceDecision.fromJson);
+
+  @override
+  Future<Result<AdviceDecision>> rejectPlantAdvice(String plantId, String adviceId) async =>
+      _parse(await _http.post('/api/plants/$plantId/advice/$adviceId/reject'), AdviceDecision.fromJson);
+
+  @override
+  Future<Result<AiExplanation>> getZoneExplanation(int zoneId) async =>
+      _parse(await _http.get('/api/zones/$zoneId/ai-explanation'), AiExplanation.fromJson);
+
+  @override
+  Future<Result<AiReportSummary>> getReportSummary(StatsRange range) async =>
+      _parse(await _http.get('/api/summary/ai-text', query: {'range': range.apiName}), AiReportSummary.fromJson);
 
   @override
   Future<Result<List<Alert>>> getAlerts() async =>

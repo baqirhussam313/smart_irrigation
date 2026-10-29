@@ -462,12 +462,12 @@ def test_notification_switch_is_per_zone(client):
     assert quiet["notifications_enabled"] is False
 
 
-def test_old_databases_are_upgraded_to_version_4(tmp_path):
+def test_old_databases_are_upgraded_to_version_5(tmp_path):
     from db import Database
 
     db = Database(tmp_path / "x.db")
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 4
+        assert db.query_one("PRAGMA user_version")["user_version"] == 5
         columns = {row["name"] for row in db.query("PRAGMA table_info(zones)")}
         assert {"latitude", "longitude", "location_name", "notifications_enabled"} <= columns
         assert "timing_code" in {row["name"] for row in db.query("PRAGMA table_info(decisions)")}

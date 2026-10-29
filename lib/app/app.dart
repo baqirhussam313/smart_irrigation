@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 
+import '../providers/advisor_provider.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/devices_provider.dart';
 import '../providers/plants_provider.dart';
@@ -35,6 +36,7 @@ class SmartIrrigationApp extends StatelessWidget {
           create: (_) => DashboardProvider(locator, notificationsEnabled: () => settings.notificationsEnabled),
         ),
         ChangeNotifierProvider(create: (_) => PlantsProvider(locator)),
+        ChangeNotifierProvider(create: (_) => AdvisorProvider(locator)),
         ChangeNotifierProvider(create: (_) => StatsProvider(locator)),
         ChangeNotifierProvider(create: (_) => ZonesProvider(locator)),
         ChangeNotifierProvider(create: (_) => DevicesProvider(locator)),

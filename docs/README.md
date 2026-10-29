@@ -216,6 +216,15 @@ Local times come from the UTC offset Open-Meteo returns with `timezone=auto`, no
 
 **Notifications per zone.** Every zone has `notifications_enabled`. A local notification is titled "zone name - alert type" and grouped under that zone; an alert only ever notifies for its own zone.
 
+## 2d. Gemini advisor (optional)
+
+Put `GEMINI_API_KEY=` in `backend/.env` (the key is never sent to the app or logged). Without it the app shows
+"المستشار غير مفعّل" and everything else works as before, with no internet needed. The advisor only writes text and
+pending suggestions: the plant values change only when the user presses "اعتماد القيم", and it has no path to the pumps.
+The app has "اقترح قيماً" on the new-plant form, "نصائح الذكاء الاصطناعي" on the plants screen and zone detail,
+"اشرح لي" on zone detail, and an AI paragraph in the PDF report. Mock mode answers with canned Arabic text.
+Endpoints: see `docs/API.md`.
+
 ## 3. Switching mock / real
 
 There are two independent switches:

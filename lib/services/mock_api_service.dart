@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/app_exception.dart';
 import '../core/result.dart';
+import '../models/ai_advice.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
 import '../models/device_status.dart';
@@ -1166,6 +1167,136 @@ class MockApiService implements IrrigationApi {
     if (zone == null) return _refuse(_zoneNotFound);
     return _respond(() => _adviceOf(zone));
   }
+
+  // ---------------------------------------------------------------- AI advisor (canned Arabic, works offline)
+
+  final Map<String, PlantAdvice> _advice = {}; // the latest pending or decided advice per plant
+  int _adviceSeq = 0;
+
+  PlantAdvice _cannedAdvice(String plantName, {String? id, String? plantId}) => PlantAdvice(
+        id: id,
+        plantId: plantId,
+        status: 'pending',
+        summaryAr: '$plantName نبات يفضّل ري منتظماً دون إغراق، وتربة جيدة التصريف. هذه نصيحة تجريبية من وضع المحاكاة.',
+        wateringNotesAr: 'اسقِ عندما يجف سنتيمتران من سطح التربة، ويفضّل الصباح الباكر.',
+        fertilizerNotesAr: 'سماد متوازن مرة كل شهر في موسم النمو، وخفّف الكمية شتاءً.',
+        warningSignsAr: 'اصفرار الأوراق السفلية قد يعني زيادة الماء، وذبول الأطراف قد يعني نقصه.',
+        suggested: const SuggestedValues(
+          kc: 0.8,
+          moistureMin: 30,
+          moistureTarget: 60,
+          nitrogen: 45,
+          phosphorus: 28,
+          potassium: 38,
+        ),
+        confidence: AdviceConfidence.medium,
+        kcNoteAr: 'اقتراح من الذكاء الاصطناعي، غير موثّق (AI suggestion, not verified)',
+        isTemplate: false,
+      );
+
+  @override
+  Future<Result<PlantAdvice>> suggestPlant({required String nameAr, String nameEn = ''}) =>
+      _respond(() => _cannedAdvice(nameAr));
+
+  @override
+  Future<Result<PlantAdvice>> generatePlantAdvice(String plantId) {
+    final plant = _plantById(plantId);
+    if (plant == null) {
+      return _refuse(const AppException(AppErrorType.notFound, 'النبات المطلوب غير موجود.', code: 'plant_not_found', statusCode: 404));
+    }
+    return _respond(() => _advice[plantId] = _cannedAdvice(plant.nameAr, id: 'a${(++_adviceSeq).toString().padLeft(11, '0')}', plantId: plantId));
+  }
+
+  @override
+  Future<Result<PlantAdvice?>> getPlantAdvice(String plantId) => _respond(() => _advice[plantId]);
+
+  PlantAdvice _decided(PlantAdvice a, String status) => PlantAdvice(
+        id: a.id,
+        plantId: a.plantId,
+        status: status,
+        summaryAr: a.summaryAr,
+        wateringNotesAr: a.wateringNotesAr,
+        fertilizerNotesAr: a.fertilizerNotesAr,
+        warningSignsAr: a.warningSignsAr,
+        suggested: a.suggested,
+        confidence: a.confidence,
+        kcNoteAr: a.kcNoteAr,
+        isTemplate: false,
+      );
+
+  static const AppException _adviceGone =
+      AppException(AppErrorType.notFound, 'النصيحة غير موجودة.', code: 'advice_not_found', statusCode: 404);
+
+  @override
+  Future<Result<AdviceDecision>> approvePlantAdvice(String plantId, String adviceId) {
+    final advice = _advice[plantId];
+    final plant = _ensurePlant(plantId);
+    if (advice == null || advice.id != adviceId || plant == null) return _refuse(_adviceGone);
+    if (!advice.isPending) {
+      return _refuse(const AppException(AppErrorType.refused, 'تم البتّ في هذه النصيحة مسبقاً.', code: 'advice_not_pending', statusCode: 409));
+    }
+    final v = advice.suggested ?? const SuggestedValues();
+    final keepKc = plant.kc != null; // a Kc the user entered stays the source of truth
+    final applied = <String>[
+      if (v.kc != null && !keepKc) 'kc',
+      if (v.moistureMin != null) 'moisture_min',
+      if (v.moistureTarget != null) 'moisture_target',
+      if (v.nitrogen != null) 'nitrogen',
+      if (v.phosphorus != null) 'phosphorus',
+      if (v.potassium != null) 'potassium',
+    ];
+    _plants[plantId] = Plant(
+      id: plant.id,
+      nameAr: plant.nameAr,
+      nameEn: plant.nameEn,
+      scientificName: plant.scientificName,
+      moistureMin: v.moistureMin ?? plant.moistureMin,
+      moistureTarget: v.moistureTarget ?? plant.moistureTarget,
+      nitrogen: v.nitrogen ?? plant.nitrogen,
+      phosphorus: v.phosphorus ?? plant.phosphorus,
+      potassium: v.potassium ?? plant.potassium,
+      descriptionAr: plant.descriptionAr,
+      kc: keepKc ? plant.kc : (v.kc ?? plant.kc),
+      kcAiUnverified: keepKc ? plant.kcAiUnverified : (v.kc != null || plant.kcAiUnverified),
+    );
+    final done = _advice[plantId] = _decided(advice, 'approved');
+    return _respond(() => AdviceDecision(advice: done, applied: applied, skipped: [if (v.kc != null && keepKc) 'kc']));
+  }
+
+  @override
+  Future<Result<AdviceDecision>> rejectPlantAdvice(String plantId, String adviceId) {
+    final advice = _advice[plantId];
+    if (advice == null || advice.id != adviceId) return _refuse(_adviceGone);
+    final done = _advice[plantId] = _decided(advice, 'rejected');
+    return _respond(() => AdviceDecision(advice: done));
+  }
+
+  @override
+  Future<Result<AiExplanation>> getZoneExplanation(int zoneId) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    final advice = _adviceOf(zone);
+    return _respond(
+      () => AiExplanation(
+        zoneId: zoneId,
+        textAr: 'قرر النظام الانتظار لأن ${advice.reasonAr} عندما يحين الوقت المناسب وتنخفض الرطوبة عن الحد الأدنى سيبدأ الري تلقائياً. هذا شرح تجريبي من وضع المحاكاة.',
+        isTemplate: false,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<AiReportSummary>> getReportSummary(StatsRange range) => _respond(() {
+        final items = [for (final z in _zones.values) _summaryOf(z)];
+        final water = items.fold(0.0, (sum, z) => sum + z.waterLiters);
+        final saved = items.fold(0.0, (sum, z) => sum + z.waterSavedLiters);
+        String n(double v) => v.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+        return AiReportSummary(
+          range: range,
+          textAr: 'بلغ استهلاك المياه ${n(water)} لتر، ووفّرت المنظومة ${n(saved)} لتر مقارنة بالري التقليدي، مما يدعم ترشيد استهلاك المياه.',
+          isTemplate: false,
+        );
+      });
 
   List<Alert> _sortedAlerts() => [..._alerts]..sort((a, b) {
       if (a.active != b.active) return a.active ? -1 : 1;

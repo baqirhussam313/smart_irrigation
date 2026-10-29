@@ -1,0 +1,148 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_irrigation/app/app.dart';
+import 'package:smart_irrigation/core/app_exception.dart';
+import 'package:smart_irrigation/core/result.dart';
+import 'package:smart_irrigation/models/ai_advice.dart';
+import 'package:smart_irrigation/models/app_settings.dart';
+import 'package:smart_irrigation/models/plant.dart';
+import 'package:smart_irrigation/models/weekly_stats.dart';
+import 'package:smart_irrigation/providers/settings_provider.dart';
+import 'package:smart_irrigation/services/device_location_service.dart';
+import 'package:smart_irrigation/services/mock_api_service.dart';
+import 'package:smart_irrigation/services/notification_service.dart';
+import 'package:smart_irrigation/services/service_locator.dart';
+import 'package:smart_irrigation/services/settings_store.dart';
+
+/// A backend without a Gemini key: every advisor call is refused the way the server refuses it.
+class _DisabledAdvisorMock extends MockApiService {
+  _DisabledAdvisorMock() : super(latency: Duration.zero);
+
+  static const _off = AppException(AppErrorType.server, aiDisabledAr, code: 'advisor_disabled', statusCode: 503);
+
+  @override
+  Future<Result<PlantAdvice>> generatePlantAdvice(String plantId) async => const Result.failure(_off);
+  @override
+  Future<Result<PlantAdvice?>> getPlantAdvice(String plantId) async => const Result.failure(_off);
+  @override
+  Future<Result<PlantAdvice>> suggestPlant({required String nameAr, String nameEn = ''}) async =>
+      const Result.failure(_off);
+  @override
+  Future<Result<AiExplanation>> getZoneExplanation(int zoneId) async => const Result.failure(_off);
+}
+
+late MockApiService _mock;
+
+Future<void> _boot(WidgetTester tester, {MockApiService Function()? mock}) async {
+  tester.view.physicalSize = const Size(1080, 6000);
+  tester.view.devicePixelRatio = 2.5;
+  addTearDown(tester.view.reset);
+  final locator = ServiceLocator(
+    settingsStore: InMemorySettingsStore(initial: AppSettings.defaults),
+    notifications: NoopNotificationService(),
+    deviceLocation: FixedLocationService((latitude: 24.7136, longitude: 46.6753)),
+    apiFactory: (settings, store) => _mock = (mock ?? () => MockApiService(latency: Duration.zero))(),
+  );
+  final settings = SettingsProvider(locator);
+  await settings.load();
+  await tester.pumpWidget(SmartIrrigationApp(locator: locator, settings: settings, useGoogleFonts: false));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
+  await _settle(tester);
+}
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await _settle(tester);
+}
+
+Future<Plant> _bermuda() async => (await _mock.getPlants()).valueOrNull!.firstWhere((p) => p.id == 'bermuda');
+
+void main() {
+  testWidgets('plant advice: banner, suggestions are not applied until approved, approval marks Kc unverified', (tester) async {
+    await _boot(tester);
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+
+    expect(find.byKey(const ValueKey('ai-advice-bermuda')), findsOneWidget);
+    expect((await _bermuda()).kc, isNull);
+
+    await _tap(tester, find.byKey(const ValueKey('ai-advice-button-bermuda')));
+    expect(find.text(aiBannerAr), findsWidgets);
+    expect(find.byKey(const ValueKey('ai-suggestions')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-kc-note')), findsOneWidget);
+    expect(find.textContaining('AI suggestion, not verified'), findsOneWidget);
+    // Suggested, but the plant itself is untouched.
+    expect((await _bermuda()).kc, isNull);
+    expect(find.byKey(const ValueKey('kc-unverified-bermuda')), findsNothing);
+
+    await _tap(tester, find.byKey(const ValueKey('ai-approve')));
+    final bermuda = await _bermuda();
+    expect(bermuda.kc, 0.8);
+    expect(bermuda.kcAiUnverified, isTrue);
+    expect(find.byKey(const ValueKey('kc-unverified-bermuda')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-approve')), findsNothing); // decided: no second approval
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('rejecting a suggestion leaves the plant unchanged', (tester) async {
+    await _boot(tester);
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+    await _tap(tester, find.byKey(const ValueKey('ai-advice-button-bermuda')));
+    await _tap(tester, find.byKey(const ValueKey('ai-reject')));
+    expect((await _bermuda()).kc, isNull);
+    expect(find.byKey(const ValueKey('ai-approve')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('zone detail: "اشرح لي" shows the explanation with the AI banner', (tester) async {
+    await _boot(tester);
+    await _tap(tester, find.byKey(const ValueKey('zone-tile-1')));
+    expect(find.byKey(const ValueKey('ai-explain-1')), findsOneWidget);
+    await _tap(tester, find.byKey(const ValueKey('ai-explain-button-1')));
+    expect(find.byKey(const ValueKey('ai-explanation')), findsOneWidget);
+    expect(find.text(aiBannerAr), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('add plant: "اقترح قيماً" fills the form but saves nothing', (tester) async {
+    await _boot(tester);
+    final before = (await _mock.getPlants()).valueOrNull!.length;
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+    await _tap(tester, find.text('نبات جديد').first);
+
+    await tester.enterText(find.widgetWithText(TextFormField, 'اسم النبات'), 'نعناع');
+    await _tap(tester, find.byKey(const ValueKey('ai-suggest-button')));
+    expect(find.byKey(const ValueKey('ai-suggestion-summary')), findsOneWidget);
+    expect(find.text(aiBannerAr), findsOneWidget);
+    expect(find.widgetWithText(TextFormField, '0.8'), findsOneWidget); // Kc filled, still editable
+    expect((await _mock.getPlants()).valueOrNull!.length, before); // nothing saved
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('without a Gemini key the advisor says "المستشار غير مفعّل"', (tester) async {
+    await _boot(tester, mock: _DisabledAdvisorMock.new);
+    await tester.tap(find.text('النباتات'));
+    await _settle(tester);
+    await _tap(tester, find.byKey(const ValueKey('ai-advice-button-bermuda')));
+    expect(find.text(aiDisabledAr), findsWidgets);
+    expect(find.byKey(const ValueKey('ai-suggestions')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('the mock report summary is canned Arabic text for the requested range', () async {
+    final api = MockApiService(latency: Duration.zero);
+    final text = (await api.getReportSummary(StatsRange.weekly)).valueOrNull!;
+    expect(text.textAr, isNotEmpty);
+    expect(text.range, StatsRange.weekly);
+  });
+}

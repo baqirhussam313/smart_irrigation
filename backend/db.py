@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -185,6 +185,54 @@ ALTER TABLE decisions ADD COLUMN timing_code TEXT;
 """
 
 
+# Gemini advisor: pending suggestions, approved overrides with an audit trail, and a log of every call (no secrets).
+MIGRATION_V5 = """
+CREATE TABLE plant_advice (
+    id                 TEXT PRIMARY KEY,
+    plant_id           TEXT NOT NULL REFERENCES plants(id),
+    created_at         TEXT NOT NULL,
+    status             TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
+    summary_ar         TEXT NOT NULL,
+    watering_notes_ar  TEXT NOT NULL,
+    fertilizer_notes_ar TEXT NOT NULL,
+    warning_signs_ar   TEXT NOT NULL,
+    suggested_json     TEXT,
+    confidence         TEXT,
+    model              TEXT NOT NULL,
+    decided_at         TEXT
+);
+CREATE INDEX idx_plant_advice_plant ON plant_advice(plant_id, created_at);
+CREATE TABLE plant_overrides (
+    plant_id   TEXT NOT NULL REFERENCES plants(id),
+    field      TEXT NOT NULL,
+    value      REAL NOT NULL,
+    advice_id  TEXT NOT NULL,
+    actor      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (plant_id, field)
+);
+CREATE TABLE plant_audit (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    plant_id  TEXT NOT NULL,
+    field     TEXT NOT NULL,
+    old_value REAL,
+    new_value REAL NOT NULL,
+    actor     TEXT NOT NULL,
+    advice_id TEXT NOT NULL,
+    ts        TEXT NOT NULL
+);
+CREATE TABLE ai_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            TEXT NOT NULL,
+    feature       TEXT NOT NULL,
+    subject       TEXT NOT NULL,
+    input_summary TEXT NOT NULL,
+    status        TEXT NOT NULL
+);
+CREATE INDEX idx_ai_calls_quota ON ai_calls(feature, subject, status, ts);
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -217,6 +265,9 @@ class Database:
                 version = 3
             if version == 3:
                 self._conn.executescript("BEGIN;" + MIGRATION_V4 + "PRAGMA user_version = 4; COMMIT;")
+                version = 4
+            if version == 4:
+                self._conn.executescript("BEGIN;" + MIGRATION_V5 + "PRAGMA user_version = 5; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
