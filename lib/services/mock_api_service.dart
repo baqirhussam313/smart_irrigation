@@ -15,6 +15,7 @@ import '../models/device_status.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_elements.dart';
+import '../models/moisture_heatmap.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -1654,6 +1655,74 @@ class MockApiService implements IrrigationApi {
   }
 
   static String _g(double v) => v == v.roundToDouble() ? v.round().toString() : v.toString();
+
+  // ---------------------------------------------------------------- moisture heat map (display only)
+
+  /// The mock's own limits, the same as the server's defaults: a reading counts for two minutes, a cell farther than
+  /// 30 m from every sensor is a guess.
+  static const _heatFreshSeconds = 120;
+  static const _heatFarMeters = 30.0;
+
+  /// Every mock sensor of a zone shares the zone's soil, so each one is given a small steady offset to look like a
+  /// real field with wetter and drier corners.
+  double _sensorMoisture(_MZone zone, _MSensor sensor) => (zone.moisture + ((sensor.id * 7) % 11 - 5)).clamp(0.0, 100.0);
+
+  @override
+  Future<Result<MoistureHeatmap>> getMoistureHeatmap(int zoneId) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    final ring = zone.boundary;
+    if (ring == null) {
+      return _refuse(_bad('zone_without_boundary', 'لا تُحسب الخريطة الحرارية لمجموعة بلا حدود. ارسم حدود المجموعة أولاً.', 409, AppErrorType.refused));
+    }
+    final now = _clock();
+    final fresh = _online(now);
+    final used = <HeatmapSensor>[];
+    final excluded = <HeatmapExcluded>[];
+    final samples = <(GeoPoint, double)>[];
+    void leaveOut(_MSensor s, String reason, String reasonAr) =>
+        excluded.add(HeatmapExcluded(sensorId: s.id, name: s.name, reason: reason, reasonAr: reasonAr));
+    for (final s in _sensorsOf(zoneId)) {
+      if (s.kind != SensorKind.moisture) continue;
+      final p = s.geo;
+      if (p == null) {
+        leaveOut(s, 'no_position', 'ليس له موقع حقيقي على الخريطة');
+      } else if (!Geo.contains(ring, p)) {
+        leaveOut(s, 'outside_boundary', 'موقعه الحقيقي خارج حدود الأرض الحالية');
+      } else if (!fresh) {
+        leaveOut(s, 'stale', 'قراءته أقدم من حد الحداثة (الجهاز يُعدّ غير متصل)');
+      } else {
+        final v = (_sensorMoisture(zone, s) * 10).round() / 10;
+        used.add(HeatmapSensor(sensorId: s.id, name: s.name, moisture: v, readAt: now));
+        samples.add((p, v));
+      }
+    }
+    final plant = zone.plantId == null ? null : _plants[zone.plantId];
+    final thresholds = plant == null
+        ? null
+        : HeatmapThresholds(
+            moistureMin: plant.moistureMin,
+            moistureTarget: plant.moistureTarget,
+            wetAbove: plant.moistureTarget + _wetMargin,
+            plantNameAr: plant.nameAr,
+          );
+    final available = used.length >= 2;
+    return _respond(() => MoistureHeatmap(
+          zoneId: zoneId,
+          labelAr: 'تقدير بين نقاط القياس وليس قياساً لكل نقطة',
+          methodAr: 'استيفاء بالمسافة العكسية (IDW) بالأس 2 من آخر قراءة رطوبة لكل حساس له موقع حقيقي داخل الحدود.',
+          available: available,
+          messageAr: available ? null : 'تحتاج حساسين على الأقل بمواقع حقيقية.',
+          sensors: used,
+          excluded: excluded,
+          lastReadingAt: used.isEmpty ? null : now,
+          lastReadingSecondsAgo: used.isEmpty ? null : 0,
+          freshnessSeconds: _heatFreshSeconds,
+          farDistanceM: _heatFarMeters,
+          thresholds: thresholds,
+          grid: available ? Geo.idwGrid(ring, samples, _heatFarMeters) : null,
+        ));
+  }
 
   @override
   Future<Result<List<IrrigationPlan>>> getIrrigationPlans() => _respond(() => [

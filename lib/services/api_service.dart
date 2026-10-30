@@ -13,6 +13,7 @@ import '../models/device.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_elements.dart';
+import '../models/moisture_heatmap.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -48,6 +49,9 @@ abstract interface class IrrigationApi {
   // Irrigation elements drawn on the real map. Advisory estimates only: nothing here reaches a pump or a decision.
   Future<Result<List<IrrigationPlan>>> getIrrigationPlans();
   Future<Result<IrrigationPlan>> getIrrigationPlan(int zoneId);
+
+  /// A moisture estimate between the zone's sensors, computed on request and never stored. Display only.
+  Future<Result<MoistureHeatmap>> getMoistureHeatmap(int zoneId);
   Future<Result<IrrigationElement>> createElement(int zoneId, ElementDraft draft);
 
   /// Only the fields set in [changes] are sent.
@@ -284,6 +288,10 @@ class ApiService implements IrrigationApi {
   @override
   Future<Result<IrrigationPlan>> getIrrigationPlan(int zoneId) async =>
       _parse(await _http.get('/api/zones/$zoneId/irrigation-plan'), IrrigationPlan.fromJson);
+
+  @override
+  Future<Result<MoistureHeatmap>> getMoistureHeatmap(int zoneId) async =>
+      _parse(await _http.get('/api/zones/$zoneId/moisture-heatmap'), MoistureHeatmap.fromJson);
 
   @override
   Future<Result<IrrigationElement>> createElement(int zoneId, ElementDraft draft) async =>

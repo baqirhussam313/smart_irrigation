@@ -57,6 +57,45 @@ class CoverageGrid {
   final List<List<double>> gaps;
 }
 
+/// A moisture estimate over a zone's land: cells run south to north and west to east, `null` is outside the land.
+class IdwGrid {
+  const IdwGrid({
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+    required this.nx,
+    required this.ny,
+    required this.cellSizeM,
+    required this.cellsInside,
+    required this.values,
+    required this.far,
+    this.minValue,
+    this.maxValue,
+  });
+
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+  final int nx;
+  final int ny;
+  final double cellSizeM;
+  final int cellsInside;
+  final List<List<double?>> values;
+
+  /// 1 = farther than the "far" distance from every sensor: a guess.
+  final List<List<int>> far;
+  final double? minValue;
+  final double? maxValue;
+
+  int get cellsTotal => nx * ny;
+
+  /// The centre of the cell in column [i], row [j].
+  GeoPoint cellCentre(int i, int j) =>
+      GeoPoint(south + (j + 0.5) * (north - south) / ny, west + (i + 0.5) * (east - west) / nx);
+}
+
 class Geo {
   const Geo._();
 
@@ -436,6 +475,94 @@ class Geo {
       cellsCovered: coveredInside,
       percent: inside == 0 ? 0 : (1000 * coveredInside / inside).round() / 10,
       gaps: gaps,
+    );
+  }
+
+  // ---------------------------------------------------------------- moisture heat map (estimate between sensors)
+
+  /// Inverse-distance-weighted (power 2) estimate of a value over the land, on a grid of at most [maxCells]. The same
+  /// maths as `geo.idw_grid` on the server: weight = 1 / distance² from the cell centre, exactly the sample's value on
+  /// top of it, cells farther than [farM] from every sample flagged `far`, samples sorted first so their order never
+  /// changes a digit. Rows run south to north.
+  static IdwGrid idwGrid(
+    List<GeoPoint> polygon,
+    List<(GeoPoint, double)> samples,
+    double farM, {
+    int maxCells = maxGridCells,
+  }) {
+    final plane = _planeFor([...polygon, for (final s in samples) s.$1]);
+    final ring = [for (final p in polygon) plane.toXy(p)];
+    final pts = [
+      for (final s in samples) (plane.toXy(s.$1).$1, plane.toXy(s.$1).$2, s.$2),
+    ]..sort((a, b) {
+        final c = a.$1.compareTo(b.$1);
+        if (c != 0) return c;
+        final d = a.$2.compareTo(b.$2);
+        return d != 0 ? d : a.$3.compareTo(b.$3);
+      });
+    final minX = ring.map((p) => p.$1).reduce(math.min), maxX = ring.map((p) => p.$1).reduce(math.max);
+    final minY = ring.map((p) => p.$2).reduce(math.min), maxY = ring.map((p) => p.$2).reduce(math.max);
+    final width = math.max(maxX - minX, 1e-6), height = math.max(maxY - minY, 1e-6);
+    var cell = math.max(math.sqrt(width * height / maxCells), 0.01);
+    while ((width / cell).ceil() * (height / cell).ceil() > maxCells) {
+      cell *= 1.02;
+    }
+    final nx = (width / cell).ceil(), ny = (height / cell).ceil();
+    final far2 = farM * farM;
+    final values = <List<double?>>[];
+    final far = <List<int>>[];
+    var inside = 0;
+    double? lo, hi;
+    for (var j = 0; j < ny; j++) {
+      final y = minY + (j + 0.5) * cell;
+      final rowValues = <double?>[];
+      final rowFar = <int>[];
+      for (var i = 0; i < nx; i++) {
+        final x = minX + (i + 0.5) * cell;
+        if (_state(ring, (x, y)) == 'outside') {
+          rowValues.add(null);
+          rowFar.add(0);
+          continue;
+        }
+        inside++;
+        var num = 0.0, den = 0.0;
+        var nearest2 = double.infinity;
+        double? exact;
+        for (final (sx, sy, value) in pts) {
+          final d2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+          nearest2 = math.min(nearest2, d2);
+          if (d2 < 1e-10) {
+            exact = value;
+            break;
+          }
+          final weight = 1.0 / d2;
+          num += weight * value;
+          den += weight;
+        }
+        final estimate = ((exact ?? num / den) * 10).round() / 10;
+        lo = lo == null ? estimate : math.min(lo, estimate);
+        hi = hi == null ? estimate : math.max(hi, estimate);
+        rowValues.add(estimate);
+        rowFar.add(nearest2 > far2 ? 1 : 0);
+      }
+      values.add(rowValues);
+      far.add(rowFar);
+    }
+    final sw = plane.toLatLon((minX, minY));
+    final ne = plane.toLatLon((minX + nx * cell, minY + ny * cell));
+    return IdwGrid(
+      south: sw.latitude,
+      west: sw.longitude,
+      north: ne.latitude,
+      east: ne.longitude,
+      nx: nx,
+      ny: ny,
+      cellSizeM: cell,
+      cellsInside: inside,
+      values: values,
+      far: far,
+      minValue: lo,
+      maxValue: hi,
     );
   }
 

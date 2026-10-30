@@ -155,6 +155,8 @@ class Settings:
     geo_search_url: str = "https://nominatim.openstreetmap.org/search"
     geo_user_agent: str = "smart-irrigation-graduation-project/1.0"
     geo_search_timeout_seconds: float = 8.0
+    # Moisture heat map: a cell farther than this from every sensor is shown as "far from any sensor" (a guess).
+    heatmap_far_meters: float = 30.0
 
     def __post_init__(self) -> None:
         self.validate()
@@ -183,6 +185,8 @@ class Settings:
             raise ConfigError("SENSOR_OFFLINE_MINUTES is too small.")
         if self.tick_seconds <= 0:
             raise ConfigError("TICK_SECONDS must be positive.")
+        if not 5 <= self.heatmap_far_meters <= 500:
+            raise ConfigError("HEATMAP_FAR_METERS must be between 5 and 500.")
         if self.gemini_timeout_seconds <= 0:
             raise ConfigError("GEMINI_TIMEOUT_SECONDS must be positive.")
 
@@ -216,6 +220,7 @@ class Settings:
             gemini_api_key=_clean_optional_key(os.getenv("GEMINI_API_KEY")),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
             gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS),
+            heatmap_far_meters=_env_float("HEATMAP_FAR_METERS", 30.0),
             geo_search_enabled=_env_bool("GEO_SEARCH_ENABLED", True),
             geo_user_agent=os.getenv("GEO_USER_AGENT", "smart-irrigation-graduation-project/1.0").strip()
             or "smart-irrigation-graduation-project/1.0",

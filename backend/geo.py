@@ -412,3 +412,81 @@ def coverage_grid(
         "cell_size_m": round(cell, 3), "cells_total": nx * ny, "cells_inside": inside,
         "cells_covered": covered_inside, "percent": percent, "gaps": gaps,
     }
+
+
+# ---------------------------------------------------------------- moisture heat map (estimate between sensors)
+
+IDW_POWER = 2
+
+
+def idw_grid(
+    ring_points: Sequence[LatLon],
+    samples: Sequence[tuple[LatLon, float]],
+    far_m: float,
+    max_cells: int = MAX_GRID_CELLS,
+    deadline: float | None = None,
+) -> dict:
+    """Inverse-distance-weighted (power 2) estimate of a value over the land, on a grid of at most `max_cells`.
+
+    The value of a cell is the weighted mean of the samples, weight = 1 / distance^2 from the cell centre; on top of a
+    sample it is exactly that sample's value. Cells whose nearest sample is farther than `far_m` are flagged `far`: the
+    estimate there is a guess. The samples are sorted first, so the order they come in never changes a single digit.
+    Raises TimeoutError when `deadline` (a time.monotonic() value) passes. Rows run south to north.
+    """
+    import time as _time
+
+    plane = _plane_for(list(ring_points) + [p for p, _ in samples])
+    ring = [plane.to_xy(p) for p in ring_points]
+    pts = sorted((plane.to_xy(p) + (float(v),) for p, v in samples))
+    min_x, max_x = min(p[0] for p in ring), max(p[0] for p in ring)
+    min_y, max_y = min(p[1] for p in ring), max(p[1] for p in ring)
+    width, height = max(max_x - min_x, 1e-6), max(max_y - min_y, 1e-6)
+    cell = max(math.sqrt(width * height / max_cells), 0.01)
+    while math.ceil(width / cell) * math.ceil(height / cell) > max_cells:
+        cell *= 1.02
+    nx, ny = math.ceil(width / cell), math.ceil(height / cell)
+    far2 = far_m * far_m
+    values: list[list[float | None]] = []
+    far: list[list[int]] = []
+    inside = 0
+    lo = hi = None
+    for j in range(ny):
+        if deadline is not None and _time.monotonic() > deadline:
+            raise TimeoutError("heat map took too long")
+        y = min_y + (j + 0.5) * cell
+        row_values: list[float | None] = []
+        row_far: list[int] = []
+        for i in range(nx):
+            x = min_x + (i + 0.5) * cell
+            if _point_state(ring, (x, y)) == "outside":
+                row_values.append(None)
+                row_far.append(0)
+                continue
+            inside += 1
+            num = den = 0.0
+            nearest2 = math.inf
+            exact: float | None = None
+            for sx, sy, value in pts:
+                d2 = (x - sx) ** 2 + (y - sy) ** 2
+                nearest2 = min(nearest2, d2)
+                if d2 < 1e-10:
+                    exact = value
+                    break
+                weight = 1.0 / d2 ** (IDW_POWER / 2)
+                num += weight * value
+                den += weight
+            estimate = exact if exact is not None else num / den
+            estimate = round(estimate, 1)
+            lo = estimate if lo is None else min(lo, estimate)
+            hi = estimate if hi is None else max(hi, estimate)
+            row_values.append(estimate)
+            row_far.append(1 if nearest2 > far2 else 0)
+        values.append(row_values)
+        far.append(row_far)
+    sw = plane.to_latlon((min_x, min_y))
+    ne = plane.to_latlon((min_x + nx * cell, min_y + ny * cell))
+    return {
+        "south": round(sw.lat, 7), "west": round(sw.lon, 7), "north": round(ne.lat, 7), "east": round(ne.lon, 7),
+        "nx": nx, "ny": ny, "cell_size_m": round(cell, 3), "cells_total": nx * ny, "cells_inside": inside,
+        "values": values, "far": far, "min_value": lo, "max_value": hi,
+    }

@@ -38,6 +38,7 @@ from models import (
     ElementUpdate,
     ElementView,
     IrrigationPlan,
+    MoistureHeatmap,
     BoundaryPreviewRequest,
     BoundarySaveRequest,
     CommandResult,
@@ -100,6 +101,7 @@ from models import (
 )
 from boundary import Boundaries, SearchTransport
 from irrigation_elements import IrrigationElements
+from moisture_heatmap import MoistureHeatmaps
 from fieldmap import FieldMap, Rect
 from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
@@ -151,6 +153,7 @@ def create_app(
     field_map = FieldMap(controller, db, audit, clock)  # display-only layout; the controller never imports it
     boundaries = Boundaries(controller, db, audit, settings, geo_search_transport)  # display and estimates only
     elements = IrrigationElements(controller, db, audit)  # advisory estimates only; nothing imports it
+    heatmaps = MoistureHeatmaps(controller, db, audit, settings)  # display only; computed on request, never stored
     leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
@@ -208,6 +211,7 @@ def create_app(
     app.state.advisor = advisor
     app.state.boundaries = boundaries
     app.state.elements = elements
+    app.state.heatmaps = heatmaps
 
     # ------------------------------------------------------------ middleware
 
@@ -683,6 +687,12 @@ def create_app(
     async def irrigation_plans() -> list[dict]:
         await refresh_weather()
         return await run_in_threadpool(elements.plans)
+
+    # --- moisture heat map: an estimate between the sensors, read only (never a decision, never stored)
+
+    @api.get("/zones/{zone_id}/moisture-heatmap", response_model=MoistureHeatmap)
+    def zone_moisture_heatmap(request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return heatmaps.heatmap(zone_id, "admin", client_ip(request))
 
     @api.post("/geo/search", response_model=PlaceSearchResponse)
     def search_places(body: PlaceSearchRequest) -> dict:

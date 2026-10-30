@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -5,18 +6,22 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
+import '../app/env_config.dart';
 import '../app/theme.dart';
 import '../core/aerial.dart';
 import '../core/app_exception.dart';
 import '../core/geo.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_elements.dart';
+import '../models/moisture_heatmap.dart';
+import '../providers/heatmap_provider.dart';
 import '../providers/elements_provider.dart';
 import '../providers/map_provider.dart';
 import '../services/service_locator.dart';
 import 'app_snackbar.dart';
 import 'irrigation_elements_ui.dart';
 import 'field_map_view.dart';
+import 'heatmap_panel.dart';
 import 'osm_attribution.dart';
 import 'osm_tile_provider.dart';
 
@@ -56,6 +61,7 @@ class _RealMapViewState extends State<RealMapView> {
   bool _noticed = false; // the "could not load" message is shown once per failure
   String? _elDragKey; // 'center' or 'p<i>': the handle of the selected irrigation element being dragged
   GeoPoint? _elDragPoint;
+  Timer? _heatTimer; // light periodic refresh of the moisture heat map while its layer is on
 
   @override
   void initState() {
@@ -65,12 +71,62 @@ class _RealMapViewState extends State<RealMapView> {
     _tiles = locator.tileProviderFactory?.call(_health) ?? OsmTileProvider(health: _health);
     context.read<MapProvider>().loadAerial();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) context.read<ElementsProvider>().load();
+      if (!mounted) return;
+      context.read<ElementsProvider>().load();
+      if (context.read<HeatmapProvider>().enabled) _startHeat();
     });
+  }
+
+  // ---------------------------------------------------------------- moisture heat map (display only)
+
+  List<int> _heatZoneIds() => [
+        for (final z in context.read<MapProvider>().map?.zones ?? const <MapZoneItem>[])
+          if (z.hasBoundary) z.zoneId,
+      ];
+
+  void _startHeat() {
+    _heatTimer?.cancel();
+    context.read<HeatmapProvider>().refresh(_heatZoneIds());
+    _heatTimer = Timer.periodic(EnvConfig.pollInterval, (_) {
+      if (mounted) context.read<HeatmapProvider>().refresh(_heatZoneIds());
+    });
+  }
+
+  void _setHeat(bool on) {
+    context.read<HeatmapProvider>().setEnabled(on);
+    if (on) {
+      _startHeat();
+    } else {
+      _heatTimer?.cancel();
+      _heatTimer = null;
+    }
+  }
+
+  /// One rectangle per run of equal colour. Cells far from every sensor are drawn much fainter: they are a guess.
+  List<Polygon> _heatPolygons(HeatmapProvider heat, List<MapZoneItem> zones) {
+    final out = <Polygon>[];
+    for (final z in zones) {
+      final map = heat.mapOf(z.zoneId);
+      final grid = map?.grid;
+      if (map == null || grid == null) continue;
+      final dLat = (grid.north - grid.south) / grid.ny, dLon = (grid.east - grid.west) / grid.nx;
+      for (final run in HeatPalette.runs(grid)) {
+        final south = grid.south + run.row * dLat, north = south + dLat;
+        final west = grid.west + run.from * dLon, east = grid.west + run.to * dLon;
+        final base = HeatPalette.colorOf((run.bucket + 0.5) * HeatPalette.step, map.thresholds);
+        out.add(Polygon(
+          points: [LatLng(south, west), LatLng(south, east), LatLng(north, east), LatLng(north, west)],
+          color: base.withValues(alpha: run.far ? HeatPalette.farAlpha : HeatPalette.alpha),
+          borderStrokeWidth: 0,
+        ));
+      }
+    }
+    return out;
   }
 
   @override
   void dispose() {
+    _heatTimer?.cancel();
     _health.removeListener(_onTileHealth);
     _health.dispose();
     _map.dispose();
@@ -267,6 +323,7 @@ class _RealMapViewState extends State<RealMapView> {
     final editing = provider.geoEditing;
     final elementsEditing = provider.elementsEditing;
     final elements = context.watch<ElementsProvider>();
+    final heat = context.watch<HeatmapProvider>();
     final plans = [for (final z in zones) ?elements.planOf(z.zoneId)];
     final shown = [for (final p in plans) ...p.elements.where((e) => !e.outsideBoundary)];
     final selected = elements.selectedId == null ? null : elements.elementById(elements.selectedId!);
@@ -330,7 +387,8 @@ class _RealMapViewState extends State<RealMapView> {
                   maxNativeZoom: 19,
                 ),
                 if (aerial != null) _aerialLayer(aerial),
-                PolygonLayer(polygons: [for (final z in zones) _polygon(z, editing || elementsEditing)]),
+                if (heat.enabled) PolygonLayer(key: const ValueKey('heat-layer'), polygons: _heatPolygons(heat, zones)),
+                PolygonLayer(polygons: [for (final z in zones) _polygon(z, editing || elementsEditing, heat.enabled)]),
                 if (elements.showGaps && plans.any((p) => p.coverage?.gaps.isNotEmpty ?? false))
                   PolygonLayer(
                     polygons: [
@@ -420,6 +478,7 @@ class _RealMapViewState extends State<RealMapView> {
             ),
           ),
         ),
+        HeatmapPanel(zones: zones, onToggle: _setHeat),
         if (editing)
           _Tray(items: unplaced, total: total, selected: _placing, onPick: (i) => setState(() => _placing = i)),
         if (!editing && unplaced.isNotEmpty)
@@ -467,12 +526,13 @@ class _RealMapViewState extends State<RealMapView> {
 
   /// The zone's real land. While editing the outline is bold and the fill light, so the shape you must stay inside
   /// is always clear and the map underneath stays readable.
-  Polygon _polygon(MapZoneItem z, bool editing) {
+  Polygon _polygon(MapZoneItem z, bool editing, bool heatOn) {
     final color = moistureColor(z.moistureState);
     final stopped = z.emergencyStop.active;
     return Polygon(
       points: [for (final p in z.boundary!) _ll(p)],
-      color: (stopped ? AppColors.danger : color).withValues(alpha: editing ? 0.14 : 0.25),
+      // under the heat map the fill gets out of the way, so the estimate is read from its own colours
+      color: (stopped ? AppColors.danger : color).withValues(alpha: heatOn ? 0.05 : (editing ? 0.14 : 0.25)),
       borderColor: stopped ? AppColors.danger : (editing ? AppColors.accent : (z.criticalAlert ? AppColors.warning : color)),
       borderStrokeWidth: editing ? 4 : (stopped || z.criticalAlert ? 4 : 2.5),
     );

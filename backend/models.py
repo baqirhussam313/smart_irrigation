@@ -1024,3 +1024,66 @@ class IrrigationPlan(BaseModel):
     pump_flow_note_ar: str | None
     coverage: PlanCoverage | None
     warnings: list[str]
+
+
+# ---------------------------------------------------------------- moisture heat map (display only)
+
+
+class HeatmapSensor(BaseModel):
+    sensor_id: int
+    name: str
+    moisture: float
+    read_at: datetime
+
+
+class HeatmapExcluded(BaseModel):
+    sensor_id: int
+    name: str
+    reason: Literal["no_position", "outside_boundary", "no_reading", "stale", "invalid_value"]
+    reason_ar: str
+
+
+class HeatmapThresholds(BaseModel):
+    """The same state limits as the map colours: dry below `moisture_min`, wet above `wet_above`, good between."""
+
+    moisture_min: float
+    moisture_target: float
+    wet_above: float
+    plant_name_ar: str
+
+
+class HeatmapGrid(BaseModel):
+    """Cells run south to north, west to east, each `cell_size_m` square; `null` is outside the land."""
+
+    south: float
+    west: float
+    north: float
+    east: float
+    nx: int
+    ny: int
+    cell_size_m: float
+    cells_total: int
+    cells_inside: int
+    values: list[list[float | None]]
+    far: list[list[int]]  # 1 = farther than `far_distance_m` from every sensor: a guess
+    min_value: float | None
+    max_value: float | None
+
+
+class MoistureHeatmap(BaseModel):
+    zone_id: int
+    label_ar: str
+    method_ar: str
+    available: bool
+    message_ar: str | None
+    sensors_used: int
+    sensors: list[HeatmapSensor]
+    excluded_count: int
+    excluded: list[HeatmapExcluded]
+    last_reading_at: datetime | None
+    last_reading_seconds_ago: int | None
+    freshness_seconds: int
+    far_distance_m: float
+    thresholds: HeatmapThresholds | None
+    grid: HeatmapGrid | None
+    generated_at: datetime
