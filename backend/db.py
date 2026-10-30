@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -232,6 +232,23 @@ CREATE TABLE ai_calls (
 CREATE INDEX idx_ai_calls_quota ON ai_calls(feature, subject, status, ts);
 """
 
+# 2D field map. Layout is display-only: a zone's rectangle (fractions of the map, 0..1) and a sensor's or pump's
+# position INSIDE its zone's rectangle (fractions of that rectangle). NULL means "not placed yet, place it automatically".
+# pos_zone remembers which zone the position was drawn for, so moving a sensor or pump to another zone drops it.
+# Nothing here is read by the pump controller or the irrigation rules.
+MIGRATION_V6 = """
+ALTER TABLE zones ADD COLUMN layout_x REAL CHECK (layout_x IS NULL OR (layout_x >= 0 AND layout_x <= 1));
+ALTER TABLE zones ADD COLUMN layout_y REAL CHECK (layout_y IS NULL OR (layout_y >= 0 AND layout_y <= 1));
+ALTER TABLE zones ADD COLUMN layout_w REAL CHECK (layout_w IS NULL OR (layout_w > 0 AND layout_w <= 1));
+ALTER TABLE zones ADD COLUMN layout_h REAL CHECK (layout_h IS NULL OR (layout_h > 0 AND layout_h <= 1));
+ALTER TABLE sensors ADD COLUMN pos_x REAL CHECK (pos_x IS NULL OR (pos_x >= 0 AND pos_x <= 1));
+ALTER TABLE sensors ADD COLUMN pos_y REAL CHECK (pos_y IS NULL OR (pos_y >= 0 AND pos_y <= 1));
+ALTER TABLE sensors ADD COLUMN pos_zone INTEGER;
+ALTER TABLE pumps ADD COLUMN pos_x REAL CHECK (pos_x IS NULL OR (pos_x >= 0 AND pos_x <= 1));
+ALTER TABLE pumps ADD COLUMN pos_y REAL CHECK (pos_y IS NULL OR (pos_y >= 0 AND pos_y <= 1));
+ALTER TABLE pumps ADD COLUMN pos_zone INTEGER;
+"""
+
 
 class Database:
     def __init__(self, path: Path | str) -> None:
@@ -268,6 +285,9 @@ class Database:
                 version = 4
             if version == 4:
                 self._conn.executescript("BEGIN;" + MIGRATION_V5 + "PRAGMA user_version = 5; COMMIT;")
+                version = 5
+            if version == 5:
+                self._conn.executescript("BEGIN;" + MIGRATION_V6 + "PRAGMA user_version = 6; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

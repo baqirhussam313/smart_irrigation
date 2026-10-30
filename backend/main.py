@@ -45,6 +45,10 @@ from models import (
     IrrigationAdviceInfo,
     LocationInfo,
     LocationUpdate,
+    MapBatchResult,
+    MapLayoutBatch,
+    MapPosition,
+    MapResponse,
     ModeRequest,
     OverviewResponse,
     PairingCode,
@@ -57,6 +61,7 @@ from models import (
     PlantUpdate,
     PumpCreate,
     PumpInfo,
+    PumpPositionResult,
     PumpRequest,
     PumpUpdate,
     RebootRequest,
@@ -64,6 +69,7 @@ from models import (
     ScenarioRequest,
     SensorCreate,
     SensorInfo,
+    SensorPositionResult,
     SensorReading,
     SensorReadingIn,
     SensorUpdate,
@@ -78,8 +84,10 @@ from models import (
     WeatherSettingsRequest,
     ZoneCreate,
     ZoneInfo,
+    ZoneLayout,
     ZoneUpdate,
 )
+from fieldmap import FieldMap, Rect
 from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
     API_KEY_HEADER,
@@ -126,6 +134,7 @@ def create_app(
     weather = WeatherService(settings, clock, weather_fetcher)
     controller = SystemController(settings, clock, weather, audit, db)
     advisor = Advisor(settings, db, clock, audit, gemini_transport, gemini_vision_transport)
+    field_map = FieldMap(controller, db, audit, clock)  # display-only layout; the controller never imports it
     leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
@@ -581,6 +590,31 @@ def create_app(
     @api.patch("/pumps/{pump_id}", response_model=PumpInfo)
     def update_pump(body: PumpUpdate, request: Request, pump_id: int = Path(ge=1)) -> dict:
         return controller.update_pump(pump_id, body, "admin", client_ip(request))
+
+    # --- field map (layout is display-only: it never reaches a decision or a pump)
+
+    @api.get("/map", response_model=MapResponse)
+    def get_map() -> dict:
+        return field_map.build()
+
+    @api.put("/map/layout", response_model=MapBatchResult)
+    def put_map_layout(body: MapLayoutBatch, request: Request) -> dict:
+        return field_map.set_batch(
+            [z.model_dump() for z in body.zones], [s.model_dump() for s in body.sensors],
+            [p.model_dump() for p in body.pumps], "admin", client_ip(request),
+        )
+
+    @api.patch("/zones/{zone_id}/layout", response_model=ZoneLayout)
+    def patch_zone_layout(body: ZoneLayout, request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return field_map.set_zone_layout(zone_id, Rect(body.x, body.y, body.width, body.height), "admin", client_ip(request))
+
+    @api.patch("/sensors/{sensor_id}/position", response_model=SensorPositionResult)
+    def patch_sensor_position(body: MapPosition, request: Request, sensor_id: int = Path(ge=1)) -> dict:
+        return field_map.set_position("sensor", sensor_id, body.x, body.y, "admin", client_ip(request))
+
+    @api.patch("/pumps/{pump_id}/position", response_model=PumpPositionResult)
+    def patch_pump_position(body: MapPosition, request: Request, pump_id: int = Path(ge=1)) -> dict:
+        return field_map.set_position("pump", pump_id, body.x, body.y, "admin", client_ip(request))
 
     # --- zones
 

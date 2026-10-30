@@ -42,10 +42,10 @@ Rate limit, except `POST /api/pump/stop-all` which is never limited: a request w
 | 401 | `unauthorized` |
 | 403 | `sensor_not_owned` (a device wrote to another device's sensor) |
 | 404 | `zone_not_found`, `plant_not_found`, `template_not_found`, `pump_not_found`, `sensor_not_found`, `device_not_found`, `alert_not_found`, `no_readings` |
-| 409 | safety refusal: `device_offline`, `cooldown_active`, `daily_cap_reached`, `reservoir_low`, `auto_mode_active`; conflicts: `zone_name_taken`, `pump_already_assigned`, `sensor_already_assigned`, `not_mock_mode` |
+| 409 | map: `layout_overlap`, `not_in_zone`; safety refusal: `device_offline`, `cooldown_active`, `daily_cap_reached`, `reservoir_low`, `auto_mode_active`; conflicts: `zone_name_taken`, `pump_already_assigned`, `sensor_already_assigned`, `not_mock_mode` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` |
-| 422 | `validation_error` (with `fields: [{field, type, message}]`), `pump_id_required`, `simulation_unavailable`, `not_a_leaf` |
+| 422 | `validation_error` (with `fields: [{field, type, message}]`), `pump_id_required`, `simulation_unavailable`, `not_a_leaf`, `duplicate_ids`, `layout_out_of_bounds` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` (with `incident` id; no stack trace) |
 
@@ -266,6 +266,40 @@ A pump is stopped before it is removed. A sensor's stored readings are deleted w
 Create: `{"device_id", "kind": "water"|"fertilizer", "name", "flow_lpm", "zone_id"}`.
 Update: any of `name`, `flow_lpm` (0 < value ≤ 1000, `null` clears it back to *estimated*), `zone_id` (moving a pump stops it first).
 Returns `{"pump_id", "device_id", "zone_id", "kind", "name", "flow_lpm", "flow_estimated", "running"}`.
+
+## Field map (`X-API-Key`)
+
+A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 6`.
+
+* A **zone** is a rectangle `{x, y, width, height}` in fractions (0..1) of the map. `x + width` and `y + height` must be at most 1, each side at least `0.05`. Rectangles never overlap (touching edges is fine).
+* A **sensor** or **pump** has `{x, y}` (0..1) as a fraction of **its own zone's rectangle**, so moving or resizing a zone carries them along. Without a stored position the map places them on a row inside the zone (sensors above, pumps below). Moving a sensor or pump to another zone forgets its position.
+* A zone with no rectangle is placed automatically the first time the map is read (first free slot, scanning left to right, top to bottom, biggest size first) and the slot is stored. If the map has no room left the zone stays `layout: null`.
+
+### `GET /api/map`
+```json
+{"zones": [{"zone_id": 1, "name": "الحديقة الرئيسية", "plant_id": "bermuda", "plant_name_ar": "ثيل",
+            "layout": {"x": 0.0, "y": 0.0, "width": 0.3, "height": 0.3},
+            "moisture": 45.0, "moisture_state": "dry|ok|wet|unknown", "moisture_min": 30.0, "moisture_target": 60.0,
+            "auto_mode": false, "active_alerts": 1,
+            "alerts": [{"id": "...", "type": "pipe_leak", "severity": "critical", "message_ar": "..."}],
+            "emergency": true,
+            "sensors": [{"sensor_id": 1, "name": "...", "kind": "moisture", "online": true, "x": 0.5, "y": 0.3}],
+            "pumps": [{"pump_id": 1, "name": "...", "kind": "water", "running": false, "x": 0.5, "y": 0.7}]}],
+ "emergency": true, "generated_at": "..."}
+```
+`moisture_state` (display colour only): `dry` below the plant's `moisture_min`, `wet` above `moisture_target + MAP_WET_MARGIN` (`config.py`, 10 points, a heuristic), `ok` between; `unknown` when the zone has no plant or no fresh reading. `online` is false when the sensor was not heard from within `SENSOR_OFFLINE_MINUTES`. `emergency` is true for a zone with an active `critical` alert (leak, pump failure) and for the map when any zone has one.
+
+### `PATCH /api/zones/{id}/layout`
+Body `{"x": 0.1, "y": 0.2, "width": 0.4, "height": 0.3}`, returns the same. `422 validation_error` for a value outside 0..1, a side under 0.05, a rectangle leaving the map, an unknown field or NaN; `409 layout_overlap` when it would share area with another zone; `404 zone_not_found`.
+
+### `PATCH /api/sensors/{id}/position` · `PATCH /api/pumps/{id}/position`
+Body `{"x": 0.2, "y": 0.8}` (0..1, inside the zone's rectangle). Returns `{"sensor_id"|"pump_id", "zone_id", "x", "y"}`. `409 not_in_zone` when the sensor or pump belongs to no zone; `404 sensor_not_found` / `pump_not_found`.
+
+### `PUT /api/map/layout`
+Everything the edit mode saves, **all or nothing**: `{"zones": [{"zone_id", "x", "y", "width", "height"}], "sensors": [{"sensor_id", "x", "y"}], "pumps": [{"pump_id", "x", "y"}]}`.
+At most 50 zones, 200 sensors and 200 pumps (`422` beyond that), each id once (`422 duplicate_ids`). The final layout is validated as a whole (so two zones can swap places), including overlaps with zones not in the batch. Any refusal (`409 layout_overlap`, `404`, `409 not_in_zone`, `422`) leaves the database untouched. Returns `{"ok": true, "zones": 2, "sensors": 1, "pumps": 1}`.
+
+Every write (`map_zone_layout`, `map_position_sensor|pump`, `map_layout_batch`, and `map_autolayout` by `system`) is in the audit log.
 
 ## Weather, alerts, scanner (`X-API-Key`)
 

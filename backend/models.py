@@ -183,6 +183,131 @@ class ZoneUpdate(StrictModel):
         return self
 
 
+# ---------------------------------------------------------------- field map (display only)
+
+MapMoistureState = Literal["dry", "ok", "wet", "unknown"]
+_FRACTION = dict(ge=0, le=1)
+
+
+class ZoneLayout(StrictModel):
+    """A zone's rectangle in fractions (0..1) of the map. The server also refuses overlaps."""
+
+    x: float = Field(**_FRACTION)
+    y: float = Field(**_FRACTION)
+    width: float = Field(ge=0.05, le=1)
+    height: float = Field(ge=0.05, le=1)
+
+    @model_validator(mode="after")
+    def _inside(self) -> "ZoneLayout":
+        if self.x + self.width > 1 + 1e-9 or self.y + self.height > 1 + 1e-9:
+            raise ValueError("the rectangle must stay inside the map (x + width and y + height at most 1)")
+        return self
+
+
+class MapPosition(StrictModel):
+    """A sensor's or pump's place inside its zone's rectangle, as fractions (0..1) of that rectangle."""
+
+    x: float = Field(**_FRACTION)
+    y: float = Field(**_FRACTION)
+
+
+class ZoneLayoutItem(ZoneLayout):
+    zone_id: int = Field(ge=1)
+
+
+class SensorPositionItem(MapPosition):
+    sensor_id: int = Field(ge=1)
+
+
+class PumpPositionItem(MapPosition):
+    pump_id: int = Field(ge=1)
+
+
+class MapLayoutBatch(StrictModel):
+    """Everything the edit mode saves, applied all together or not at all."""
+
+    zones: list[ZoneLayoutItem] = Field(default_factory=list, max_length=50)
+    sensors: list[SensorPositionItem] = Field(default_factory=list, max_length=200)
+    pumps: list[PumpPositionItem] = Field(default_factory=list, max_length=200)
+
+
+class MapLayoutView(BaseModel):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class MapAlert(BaseModel):
+    id: str
+    type: AlertType
+    severity: AlertSeverity
+    message_ar: str
+
+
+class MapSensor(BaseModel):
+    sensor_id: int
+    name: str
+    kind: SensorKind
+    online: bool
+    x: float
+    y: float
+
+
+class MapPump(BaseModel):
+    pump_id: int
+    name: str
+    kind: PumpName
+    running: bool
+    x: float
+    y: float
+
+
+class MapZone(BaseModel):
+    zone_id: int
+    name: str
+    plant_id: str | None
+    plant_name_ar: str | None
+    layout: MapLayoutView | None
+    moisture: float | None
+    moisture_state: MapMoistureState
+    moisture_min: float | None
+    moisture_target: float | None
+    auto_mode: bool
+    active_alerts: int
+    alerts: list[MapAlert]
+    emergency: bool
+    sensors: list[MapSensor]
+    pumps: list[MapPump]
+
+
+class MapResponse(BaseModel):
+    zones: list[MapZone]
+    emergency: bool
+    generated_at: datetime
+
+
+class SensorPositionResult(BaseModel):
+    sensor_id: int
+    zone_id: int
+    x: float
+    y: float
+
+
+class PumpPositionResult(BaseModel):
+    pump_id: int
+    zone_id: int
+    x: float
+    y: float
+
+
+class MapBatchResult(BaseModel):
+    ok: bool
+    zones: int
+    sensors: int
+    pumps: int
+
+
 class PlantCreate(StrictModel):
     """Create a plant from a template and/or explicit values. Kc is always required."""
 

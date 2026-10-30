@@ -57,6 +57,10 @@ GEMINI_TIMEOUT_SECONDS = 20.0
 # against real photos; 0.6 is a cautious starting value, not a validated one).
 LEAF_MIN_CONFIDENCE = 0.6
 
+# Field map colour: a zone is "wet" when its moisture is more than this many points above the plant's target.
+# A display heuristic only (dry = below the plant's minimum); it never feeds an irrigation decision.
+MAP_WET_MARGIN = 10.0
+
 _PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "your-api-key", "your-device-token"}
 MIN_SECRET_LENGTH = 24
 
