@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../providers/advisor_provider.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/devices_provider.dart';
+import '../providers/map_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
@@ -40,6 +41,7 @@ class SmartIrrigationApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => StatsProvider(locator)),
         ChangeNotifierProvider(create: (_) => ZonesProvider(locator)),
         ChangeNotifierProvider(create: (_) => DevicesProvider(locator)),
+        ChangeNotifierProvider(create: (_) => MapProvider(locator)),
       ],
       child: MaterialApp(
         title: 'نظام الري الذكي',

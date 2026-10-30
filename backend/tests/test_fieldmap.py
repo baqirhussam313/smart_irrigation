@@ -118,7 +118,8 @@ def test_device_token_is_refused_on_every_map_endpoint(client, method, path, bod
 def test_map_without_zones_is_empty(client):
     assert client.delete("/api/zones/1", headers=ADMIN).status_code == 200
     body = get_map(client)
-    assert body["zones"] == [] and body["emergency"] is False
+    assert body["zones"] == [] and body["critical_alert"] is False
+    assert body["emergency_stop"] == {"active": False, "at": None}
 
 
 def test_zones_without_layout_are_placed_automatically_without_overlap(client):
@@ -183,12 +184,13 @@ def test_running_pump_alerts_and_emergency_are_reported(client):
     assert started.status_code == 200, started.text
     zone = zone_of(client, zone_id)
     assert zone["pumps"][0]["running"] is True
-    assert zone["emergency"] is False and get_map(client)["emergency"] is False
+    assert zone["critical_alert"] is False and get_map(client)["critical_alert"] is False
     controller = client.app.state.controller
     controller._raise_alert(zone_id, rules.AlertSignal("sensor_offline", "warning", "حساس منقطع"), controller.clock())
     controller._raise_alert(zone_id, rules.AlertSignal("pipe_leak", "critical", "تسرب"), controller.clock())
     zone = zone_of(client, zone_id)
-    assert zone["active_alerts"] == 2 and zone["emergency"] is True and get_map(client)["emergency"] is True
+    assert zone["active_alerts"] == 2 and zone["critical_alert"] is True and get_map(client)["critical_alert"] is True
+    assert zone["emergency_stop"]["active"] is False  # a critical alert is not the emergency-stop button
     assert {a["type"] for a in zone["alerts"]} == {"sensor_offline", "pipe_leak"}
 
 
@@ -399,6 +401,85 @@ def test_batch_exactly_at_the_cap_is_accepted(client):
     make_zones(client, 3)
     boxes = [{"zone_id": i + 1, **rect((i % 20) * 0.05, (i // 20) * 0.05, 0.05, 0.05)} for i in range(4)]
     assert client.put("/api/map/layout", json={"zones": boxes}, headers=ADMIN).status_code == 200
+
+
+# ------------------------------------------------------------------ emergency-stop state (separate from critical alerts)
+
+
+def fresh(client, *made) -> None:
+    """A new reading from each zone's device, so it is not offline after the clock jumped ahead."""
+    for m in made:
+        client.post("/api/device/readings", json={"moisture": 45, "nitrogen": 40, "phosphorus": 25, "potassium": 35},
+                    headers={"X-Device-Token": m["device"]["token"]})
+
+
+def start(client, zone_id: int):
+    return api(client, "post", "/api/pump", {"pump": "water", "on": True, "zone_id": zone_id})
+
+
+def test_zone_emergency_stop_shows_until_a_pump_of_the_zone_runs_again(client, clock):
+    ma, mb = make_zone(client, "طوارئ أ"), make_zone(client, "طوارئ ب")
+    a, b = ma["zone"]["zone_id"], mb["zone"]["zone_id"]
+    assert get_map(client)["emergency_stop"] == {"active": False, "at": None}
+    assert start(client, a).status_code == 200 and start(client, b).status_code == 200
+    assert client.post("/api/pump/stop-all", json={"zone_id": a}, headers=ADMIN).status_code == 200
+    stopped = zone_of(client, a)["emergency_stop"]
+    assert stopped["active"] is True and stopped["at"] is not None
+    assert zone_of(client, b)["emergency_stop"]["active"] is False  # only zone a was stopped
+    assert zone_of(client, b)["pumps"][0]["running"] is True
+    assert get_map(client)["emergency_stop"]["active"] is False  # not the global button
+    assert zone_of(client, a)["critical_alert"] is False and zone_of(client, a)["active_alerts"] == 0
+    clock.advance(400)  # past the cooldown
+    fresh(client, ma, mb)
+    assert start(client, a).status_code == 200
+    assert zone_of(client, a)["emergency_stop"]["active"] is False  # it ran again
+
+
+def test_global_emergency_stop_marks_every_zone_and_the_map(client, clock):
+    ma, mb = make_zone(client, "عام أ"), make_zone(client, "عام ب")
+    a, b = ma["zone"]["zone_id"], mb["zone"]["zone_id"]
+    assert start(client, a).status_code == 200
+    assert client.post("/api/pump/stop-all", headers=ADMIN).status_code == 200
+    body = get_map(client)
+    assert body["emergency_stop"]["active"] is True and body["critical_alert"] is False
+    assert all(z["emergency_stop"]["active"] for z in body["zones"] if z["pumps"])
+    assert zone_of(client, b)["emergency_stop"]["at"] == body["emergency_stop"]["at"]
+    clock.advance(400)
+    fresh(client, ma, mb)
+    assert start(client, a).status_code == 200  # one pump runs again: the global hold ends, zone b still shows its stop
+    after = get_map(client)
+    assert after["emergency_stop"]["active"] is False
+    assert zone_of(client, a)["emergency_stop"]["active"] is False
+    assert zone_of(client, b)["emergency_stop"]["active"] is True
+
+
+def test_emergency_stop_state_survives_a_restart(client, tmp_path, clock):
+    from fastapi.testclient import TestClient
+
+    from conftest import make_settings
+    from main import create_app
+
+    a = make_zone(client, "إعادة")["zone"]["zone_id"]
+    assert client.post("/api/pump/stop-all", headers=ADMIN).status_code == 200
+    assert get_map(client)["emergency_stop"]["active"] is True
+    client.app.state.audit.close()
+    client.app.state.db.close()
+    again = TestClient(create_app(make_settings(tmp_path), clock=clock), raise_server_exceptions=False)
+    try:
+        zones = again.get("/api/map", headers=ADMIN).json()["zones"]
+        assert next(z for z in zones if z["zone_id"] == a)["emergency_stop"]["active"]
+    finally:
+        again.app.state.audit.close()
+        again.app.state.db.close()
+        again.close()
+
+
+def test_emergency_stop_still_stops_the_pump_and_keeps_its_reason(client):
+    zone_id = make_zone(client, "سجل")["zone"]["zone_id"]
+    assert start(client, zone_id).status_code == 200
+    assert client.post("/api/pump/stop-all", json={"zone_id": zone_id}, headers=ADMIN).status_code == 200
+    pump = client.get(f"/api/zones/{zone_id}/status", headers=ADMIN).json()["pump_list"][0]
+    assert pump["running"] is False and pump["last_stop_reason"] == "emergency_stop"
 
 
 # ------------------------------------------------------------------ the layout never touches irrigation

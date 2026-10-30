@@ -8,6 +8,7 @@ import '../core/result.dart';
 import '../models/ai_advice.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
+import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
@@ -49,6 +50,12 @@ abstract interface class IrrigationApi {
   Future<Result<IrrigationAdvice>> getIrrigationAdvice(int zoneId);
   Future<Result<List<Alert>>> getAlerts();
   Future<Result<CommandResult>> acknowledgeAlert(String alertId);
+  /// The 2D field map: every zone's rectangle with its sensors, pumps, alerts and emergency-stop state.
+  Future<Result<FieldMap>> getFieldMap();
+
+  /// Saves what the map edit mode changed, all together or not at all (`409 layout_overlap` and nothing changes).
+  Future<Result<bool>> saveMapLayout(MapLayoutEdit edit);
+
   Future<Result<ScanResult>> scanLeaf(
     Uint8List bytes, {
     required String filename,
@@ -310,6 +317,18 @@ class ApiService implements IrrigationApi {
       );
     }
     return _parse(await _http.post('/api/alerts/$alertId/ack'), CommandResult.fromJson);
+  }
+
+  @override
+  Future<Result<FieldMap>> getFieldMap() async => _parse(await _http.get('/api/map'), FieldMap.fromJson);
+
+  @override
+  Future<Result<bool>> saveMapLayout(MapLayoutEdit edit) async {
+    final raw = await _http.put('/api/map/layout', body: edit.toJson());
+    return switch (raw) {
+      Failure(:final error) => Result.failure(error),
+      Success() => const Result.success(true),
+    };
   }
 
   @override

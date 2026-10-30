@@ -61,6 +61,15 @@ LEAF_MIN_CONFIDENCE = 0.6
 # A display heuristic only (dry = below the plant's minimum); it never feeds an irrigation decision.
 MAP_WET_MARGIN = 10.0
 
+# The emergency stop is a one-shot command; these `meta` keys remember WHEN it was last pressed (for everything / for
+# one zone) so the field map can show it. Recording the time changes no pump limit and no safety rule.
+EMERGENCY_ALL_META_KEY = "emergency_stop_all_at"
+
+
+def emergency_zone_meta_key(zone_id: int) -> str:
+    return f"emergency_stop_zone_{zone_id}_at"
+
+
 _PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "your-api-key", "your-device-token"}
 MIN_SECRET_LENGTH = 24
 

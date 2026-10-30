@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Iterable
 
-from config import MAP_WET_MARGIN
+from config import EMERGENCY_ALL_META_KEY, MAP_WET_MARGIN, emergency_zone_meta_key
 from db import Database
 from security import ApiError, AuditLogger
 from store import parse_dt
@@ -211,6 +211,17 @@ class FieldMap:
             out.append({**view(item), "x": item["pos_x"] if has_pos else dx, "y": item["pos_y"] if has_pos else dy})
         return out
 
+    def _stop_state(self, pump_ids: list[int], pressed: list[datetime | None]) -> dict:
+        """The emergency stop of this scope: active from the last press until one of its pumps runs again."""
+        times = [t for t in pressed if t is not None]
+        at = max(times) if times else None
+        active = False
+        if at is not None and pump_ids:
+            runtimes = [self._c.safety.pumps[p] for p in pump_ids]
+            resumed = any(r.running or (r.last_stopped_at is not None and r.last_stopped_at > at) for r in runtimes)
+            active = not resumed
+        return {"active": active, "at": at}
+
     def build(self) -> dict:
         c = self._c
         with c.lock, self._lock:
@@ -218,6 +229,7 @@ class FieldMap:
             self._auto_place(zones)
             now = self._clock()
             offline_after = c.settings.sensor_offline_seconds
+            all_pressed = parse_dt(c.store.meta_get(EMERGENCY_ALL_META_KEY))
             out_zones = []
             for zone in zones:
                 zid = zone["id"]
@@ -227,6 +239,7 @@ class FieldMap:
                 m_min = plant["moisture_min"] if plant else None
                 m_target = plant["moisture_target"] if plant else None
                 alerts = [a for a in c.list_alerts(zid) if a["active"]]
+                zone_pumps = c.store.list_pumps(zone_id=zid)
 
                 def sensor_view(s: dict) -> dict:
                     seen_at = parse_dt(s["last_seen"])
@@ -255,12 +268,17 @@ class FieldMap:
                         {"id": a["id"], "type": a["type"], "severity": a["severity"], "message_ar": a["message_ar"]}
                         for a in alerts
                     ],
-                    "emergency": any(a["severity"] == "critical" for a in alerts),
+                    "critical_alert": any(a["severity"] == "critical" for a in alerts),
+                    "emergency_stop": self._stop_state(
+                        [p["id"] for p in zone_pumps],
+                        [all_pressed, parse_dt(c.store.meta_get(emergency_zone_meta_key(zid)))],
+                    ),
                     "sensors": self._placed_items(c.store.list_sensors(zone_id=zid), zid, 0.3, sensor_view),
-                    "pumps": self._placed_items(c.store.list_pumps(zone_id=zid), zid, 0.7, pump_view),
+                    "pumps": self._placed_items(zone_pumps, zid, 0.7, pump_view),
                 })
             return {
                 "zones": out_zones,
-                "emergency": any(z["emergency"] for z in out_zones),
+                "critical_alert": any(z["critical_alert"] for z in out_zones),
+                "emergency_stop": self._stop_state([p["id"] for p in c.store.list_pumps()], [all_pressed]),
                 "generated_at": now,
             }

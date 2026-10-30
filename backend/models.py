@@ -263,6 +263,13 @@ class MapPump(BaseModel):
     y: float
 
 
+class MapEmergencyStop(BaseModel):
+    """The emergency-stop button: when it was last pressed, and whether it still holds (no pump ran since)."""
+
+    active: bool
+    at: datetime | None
+
+
 class MapZone(BaseModel):
     zone_id: int
     name: str
@@ -276,14 +283,16 @@ class MapZone(BaseModel):
     auto_mode: bool
     active_alerts: int
     alerts: list[MapAlert]
-    emergency: bool
+    critical_alert: bool
+    emergency_stop: MapEmergencyStop
     sensors: list[MapSensor]
     pumps: list[MapPump]
 
 
 class MapResponse(BaseModel):
     zones: list[MapZone]
-    emergency: bool
+    critical_alert: bool
+    emergency_stop: MapEmergencyStop
     generated_at: datetime
 
 

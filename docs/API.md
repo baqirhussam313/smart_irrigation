@@ -282,12 +282,15 @@ A 2D plan of the garden. **Display only:** the layout is never read by the pump 
             "moisture": 45.0, "moisture_state": "dry|ok|wet|unknown", "moisture_min": 30.0, "moisture_target": 60.0,
             "auto_mode": false, "active_alerts": 1,
             "alerts": [{"id": "...", "type": "pipe_leak", "severity": "critical", "message_ar": "..."}],
-            "emergency": true,
+            "critical_alert": true,
+            "emergency_stop": {"active": true, "at": "2026-05-10T02:00:00Z"},
             "sensors": [{"sensor_id": 1, "name": "...", "kind": "moisture", "online": true, "x": 0.5, "y": 0.3}],
             "pumps": [{"pump_id": 1, "name": "...", "kind": "water", "running": false, "x": 0.5, "y": 0.7}]}],
- "emergency": true, "generated_at": "..."}
+ "critical_alert": true, "emergency_stop": {"active": false, "at": null}, "generated_at": "..."}
 ```
-`moisture_state` (display colour only): `dry` below the plant's `moisture_min`, `wet` above `moisture_target + MAP_WET_MARGIN` (`config.py`, 10 points, a heuristic), `ok` between; `unknown` when the zone has no plant or no fresh reading. `online` is false when the sensor was not heard from within `SENSOR_OFFLINE_MINUTES`. `emergency` is true for a zone with an active `critical` alert (leak, pump failure) and for the map when any zone has one.
+`moisture_state` (display colour only): `dry` below the plant's `moisture_min`, `wet` above `moisture_target + MAP_WET_MARGIN` (`config.py`, 10 points, a heuristic), `ok` between; `unknown` when the zone has no plant or no fresh reading. `online` is false when the sensor was not heard from within `SENSOR_OFFLINE_MINUTES`. `critical_alert` is true for a zone with an active `critical` alert (leak, pump failure) and, on the map, when any zone has one.
+
+`emergency_stop` is the **emergency-stop button**, separate from alerts: `at` is when it was last pressed (`POST /api/pump/stop-all`, with or without `zone_id`) and `active` is true from then until one of the scope's pumps runs again (a pump running, or stopped after that time). On a zone it covers the zone's own button *and* the global one (the later press counts); on the map it is the global button only. The button is a one-shot command, so the server keeps no lock: `stop_all` only records the time of the press in the `meta` table (`emergency_stop_all_at`, `emergency_stop_zone_<id>_at`) and no pump limit or safety rule changes. A zone with no pumps is never `active`.
 
 ### `PATCH /api/zones/{id}/layout`
 Body `{"x": 0.1, "y": 0.2, "width": 0.4, "height": 0.3}`, returns the same. `422 validation_error` for a value outside 0..1, a side under 0.05, a rectangle leaving the map, an unknown field or NaN; `409 layout_overlap` when it would share area with another zone; `404 zone_not_found`.

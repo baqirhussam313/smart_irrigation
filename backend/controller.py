@@ -23,7 +23,7 @@ from typing import Callable
 from pydantic import ValidationError
 
 import rules
-from config import Settings
+from config import EMERGENCY_ALL_META_KEY, Settings, emergency_zone_meta_key
 from db import Database
 from mock_device import MockDevice
 from models import (
@@ -865,6 +865,8 @@ class SystemController:
             now = self.clock()
             pumps = self.store.list_pumps(zone_id=zone_id)
             stopped = [p["id"] for p in pumps if self._stop_pump(p["id"], now, "emergency_stop")]
+            # Only remembers that the button was pressed (shown on the field map); no limit or rule is touched.
+            self.store.meta_set(EMERGENCY_ALL_META_KEY if zone_id is None else emergency_zone_meta_key(zone_id), iso(now))
             if zone_id is None:
                 self._run_baselines.clear()
             self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped, "zone_id": zone_id})

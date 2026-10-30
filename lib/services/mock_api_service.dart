@@ -1,13 +1,16 @@
 import 'dart:math';
+import 'dart:ui' show Offset, Rect;
 
 import 'package:flutter/foundation.dart';
 
 import '../core/app_exception.dart';
+import '../core/map_geometry.dart';
 import '../core/result.dart';
 import '../models/ai_advice.dart';
 import '../models/alert.dart';
 import '../models/device.dart';
 import '../models/device_status.dart';
+import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
@@ -84,6 +87,8 @@ class _MSensor {
   String name;
   SensorKind kind;
   int? zoneId;
+  Offset? pos; // inside the zone's rectangle (fractions), drawn for [posZone]
+  int? posZone;
 }
 
 class _MPump {
@@ -95,6 +100,8 @@ class _MPump {
   final PumpType kind;
   double? flowLpm;
   int? zoneId;
+  Offset? pos;
+  int? posZone;
   final _PumpRuntime rt = _PumpRuntime();
 }
 
@@ -110,6 +117,8 @@ class _MZone {
   bool auto = false;
   ZoneLocation? location;
   bool notifications = true;
+  Rect? layout; // the zone's rectangle on the field map (fractions 0..1), display only
+  DateTime? emergencyAt; // when this zone's emergency stop was last pressed
 
   // This zone's own simulated soil and tank.
   double moisture = 52;
@@ -162,6 +171,7 @@ class MockApiService implements IrrigationApi {
   final Map<int, _MSensor> _sensors = {};
   final Map<int, _MPump> _pumps = {};
   final Map<int, _MZone> _zones = {};
+  DateTime? _emergencyAllAt;
   final Map<String, Plant> _plants = {}; // the user's plants (a used template is copied here)
   final List<Alert> _alerts = [];
   int _deviceSeq = 0;
@@ -1065,6 +1075,12 @@ class MockApiService implements IrrigationApi {
     for (final pump in _pumps.values) {
       if (zoneId == null || pump.zoneId == zoneId) _stopPump(pump, now, 'emergency_stop');
     }
+    // Remember the press (the field map shows it); like the server this records only the time.
+    if (zoneId == null) {
+      _emergencyAllAt = now;
+    } else {
+      zone.emergencyAt = now;
+    }
     final message = zoneId == null
         ? 'تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).'
         : 'تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).';
@@ -1335,6 +1351,161 @@ class MockApiService implements IrrigationApi {
     if (main == null) return _refuse(_zoneNotFound);
     return _respond(() => _command(main, 'تم إغلاق التنبيه.'));
   }
+
+  // ---------------------------------------------------------------- API: field map (display only)
+
+  static const double _wetMargin = 10; // points above the plant's target before a zone counts as wet
+
+  EmergencyStop _stopState(Iterable<_MPump> pumps, List<DateTime?> pressed) {
+    final times = pressed.whereType<DateTime>().toList();
+    if (times.isEmpty || pumps.isEmpty) return const EmergencyStop();
+    final at = times.reduce((a, b) => a.isAfter(b) ? a : b);
+    final resumed = pumps.any((p) => p.rt.running || (p.rt.lastStoppedAt?.isAfter(at) ?? false));
+    return EmergencyStop(active: !resumed, at: at);
+  }
+
+  List<(double, double)> _slots(int count, double y) => [for (var i = 0; i < count; i++) ((i + 1) / (count + 1), y)];
+
+  @override
+  Future<Result<FieldMap>> getFieldMap() => _respond(() {
+        final now = _clock();
+        // Zones without a rectangle get the first free slot, and keep it.
+        for (final zone in _zones.values.where((z) => z.layout == null)) {
+          zone.layout = firstFreeSlot(_zones.values.map((z) => z.layout).whereType<Rect>());
+        }
+        final items = <MapZoneItem>[];
+        for (final zone in _zones.values) {
+          final plant = zone.plantId == null ? null : _plants[zone.plantId];
+          final state = plant == null
+              ? MoistureState.unknown
+              : zone.moisture < plant.moistureMin
+                  ? MoistureState.dry
+                  : (zone.moisture > plant.moistureTarget + _wetMargin ? MoistureState.wet : MoistureState.ok);
+          final alerts = _alerts.where((a) => a.active && a.zoneId == zone.id).toList();
+          final sensors = _sensorsOf(zone.id);
+          final pumps = _pumpsOf(zone.id);
+          final sensorSlots = _slots(sensors.length, 0.3);
+          final pumpSlots = _slots(pumps.length, 0.7);
+          items.add(MapZoneItem(
+            zoneId: zone.id,
+            name: zone.name,
+            plantNameAr: plant?.nameAr,
+            layout: zone.layout,
+            moisture: zone.moisture,
+            moistureState: state,
+            activeAlerts: alerts.length,
+            alerts: [
+              for (final a in alerts)
+                MapAlertInfo(id: a.id, type: a.type.apiName, severity: a.severity.name, messageAr: a.message),
+            ],
+            criticalAlert: alerts.any((a) => a.severity == AlertSeverity.critical),
+            emergencyStop: _stopState(pumps, [_emergencyAllAt, zone.emergencyAt]),
+            sensors: [
+              for (var i = 0; i < sensors.length; i++)
+                MapSensorItem(
+                  id: sensors[i].id,
+                  name: sensors[i].name,
+                  online: _online(now),
+                  x: sensors[i].posZone == zone.id && sensors[i].pos != null ? sensors[i].pos!.dx : sensorSlots[i].$1,
+                  y: sensors[i].posZone == zone.id && sensors[i].pos != null ? sensors[i].pos!.dy : sensorSlots[i].$2,
+                ),
+            ],
+            pumps: [
+              for (var i = 0; i < pumps.length; i++)
+                MapPumpItem(
+                  id: pumps[i].id,
+                  name: pumps[i].name,
+                  kind: pumps[i].kind == PumpType.water ? 'water' : 'fertilizer',
+                  running: pumps[i].rt.running,
+                  x: pumps[i].posZone == zone.id && pumps[i].pos != null ? pumps[i].pos!.dx : pumpSlots[i].$1,
+                  y: pumps[i].posZone == zone.id && pumps[i].pos != null ? pumps[i].pos!.dy : pumpSlots[i].$2,
+                ),
+            ],
+          ));
+        }
+        return FieldMap(
+          zones: items,
+          criticalAlert: items.any((z) => z.criticalAlert),
+          emergencyStop: _stopState(_pumps.values, [_emergencyAllAt]),
+          generatedAt: now,
+        );
+      });
+
+  AppException _layoutRefusal(String code, String message, int status) => AppException(
+        status == 409 ? AppErrorType.refused : AppErrorType.validation,
+        message,
+        code: code,
+        statusCode: status,
+      );
+
+  @override
+  Future<Result<bool>> saveMapLayout(MapLayoutEdit edit) async {
+    // Same rules as the server, validated against the final state first so a refusal changes nothing.
+    if (edit.zones.length > kMaxMapZonesPerSave) {
+      return _refuse(_layoutRefusal('validation_error', 'عدد المجموعات في الدفعة أكبر من الحد المسموح.', 422));
+    }
+    final finalRects = <int, Rect?>{for (final z in _zones.values) z.id: z.layout};
+    for (final entry in edit.zones.entries) {
+      if (!_zones.containsKey(entry.key)) return _refuse(_zoneNotFound);
+      if (!insideMap(entry.value)) {
+        return _refuse(_layoutRefusal(
+          'layout_out_of_bounds',
+          'مستطيل «${_zones[entry.key]!.name}» يخرج عن حدود الخريطة أو أصغر من الحد الأدنى.',
+          422,
+        ));
+      }
+      finalRects[entry.key] = entry.value;
+    }
+    final placed = <int, Rect>{
+      for (final e in finalRects.entries)
+        if (e.value != null) e.key: e.value!,
+    };
+    final clash = firstOverlap(placed);
+    if (clash != null) {
+      return _refuse(_layoutRefusal(
+        'layout_overlap',
+        'المجموعتان «${_zones[clash.$1]!.name}» و«${_zones[clash.$2]!.name}» تتداخلان على الخريطة.',
+        409,
+      ));
+    }
+    for (final id in edit.sensors.keys) {
+      final sensor = _sensors[id];
+      if (sensor == null) {
+        return _refuse(const AppException(AppErrorType.notFound, 'الحساس غير موجود.', code: 'sensor_not_found', statusCode: 404));
+      }
+      if (sensor.zoneId == null) return _refuse(_notInZone);
+    }
+    for (final id in edit.pumps.keys) {
+      final pump = _pumps[id];
+      if (pump == null) {
+        return _refuse(const AppException(AppErrorType.notFound, 'المضخة غير موجودة.', code: 'pump_not_found', statusCode: 404));
+      }
+      if (pump.zoneId == null) return _refuse(_notInZone);
+    }
+    for (final entry in edit.zones.entries) {
+      _zones[entry.key]!.layout = entry.value;
+    }
+    for (final entry in edit.sensors.entries) {
+      final sensor = _sensors[entry.key]!;
+      sensor
+        ..pos = entry.value
+        ..posZone = sensor.zoneId;
+    }
+    for (final entry in edit.pumps.entries) {
+      final pump = _pumps[entry.key]!;
+      pump
+        ..pos = entry.value
+        ..posZone = pump.zoneId;
+    }
+    return _respond(() => true);
+  }
+
+  static const AppException _notInZone = AppException(
+    AppErrorType.refused,
+    'ضع العنصر في مجموعة أولاً ثم حدّد موقعه على الخريطة.',
+    code: 'not_in_zone',
+    statusCode: 409,
+  );
 
   @override
   Future<Result<ScanResult>> scanLeaf(
