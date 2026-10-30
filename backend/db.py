@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -250,6 +250,17 @@ ALTER TABLE pumps ADD COLUMN pos_zone INTEGER;
 """
 
 
+# Phase C2: the land boundary drawn on a real map. Every column is nullable, so zones that never drew one keep working
+# exactly as before. The boundary is display and estimation only: no pump, rule or decision reads it.
+MIGRATION_V7 = """
+ALTER TABLE zones ADD COLUMN boundary_json TEXT;
+ALTER TABLE zones ADD COLUMN land_type TEXT CHECK (land_type IS NULL OR land_type IN ('farmland', 'garden', 'other'));
+ALTER TABLE zones ADD COLUMN boundary_area_m2 REAL CHECK (boundary_area_m2 IS NULL OR boundary_area_m2 > 0);
+ALTER TABLE zones ADD COLUMN center_lat REAL CHECK (center_lat IS NULL OR (center_lat >= -90 AND center_lat <= 90));
+ALTER TABLE zones ADD COLUMN center_lon REAL CHECK (center_lon IS NULL OR (center_lon >= -180 AND center_lon <= 180));
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -288,6 +299,9 @@ class Database:
                 version = 5
             if version == 5:
                 self._conn.executescript("BEGIN;" + MIGRATION_V6 + "PRAGMA user_version = 6; COMMIT;")
+                version = 6
+            if version == 6:
+                self._conn.executescript("BEGIN;" + MIGRATION_V7 + "PRAGMA user_version = 7; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

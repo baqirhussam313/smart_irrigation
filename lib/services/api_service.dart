@@ -4,9 +4,11 @@ import '../app/env_config.dart';
 import '../core/app_exception.dart';
 import '../core/http_client.dart';
 import '../core/json.dart';
+import '../core/geo.dart';
 import '../core/result.dart';
 import '../models/ai_advice.dart';
 import '../models/alert.dart';
+import '../models/boundary.dart';
 import '../models/device.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
@@ -108,6 +110,24 @@ abstract interface class IrrigationApi {
 
   /// Deletes the zone. The backend stops the zone's pumps first.
   Future<Result<String>> deleteZone(int zoneId);
+
+  // Land boundary on a real map. Display and estimates only: nothing here reaches a pump.
+  /// Validates the polygon and returns the area, centre and the water-need figures to confirm. Writes nothing.
+  Future<Result<BoundaryPreview>> previewBoundary(List<GeoPoint> points, {int? zoneId});
+
+  /// Saves the boundary. [acceptedAreaM2] is the area the user saw and confirmed; the server refuses a different one.
+  Future<Result<Zone>> saveBoundary(
+    int zoneId, {
+    required List<GeoPoint> points,
+    required LandType landType,
+    required double acceptedAreaM2,
+    bool useCenterAsSystemLocation = false,
+  });
+
+  Future<Result<Zone>> clearBoundary(int zoneId);
+
+  /// One place lookup per button press (never as-you-type). Fails with a clear message when offline or switched off.
+  Future<Result<List<PlaceResult>>> searchPlaces(String query);
 
   // ---- devices, sensors and pumps (user API key only)
 
@@ -431,6 +451,43 @@ class ApiService implements IrrigationApi {
         }),
         Zone.fromJson,
       );
+
+  @override
+  Future<Result<BoundaryPreview>> previewBoundary(List<GeoPoint> points, {int? zoneId}) async => _parse(
+        await _http.post('/api/boundary/preview', body: {'points': _pointsJson(points), 'zone_id': ?zoneId}),
+        BoundaryPreview.fromJson,
+      );
+
+  @override
+  Future<Result<Zone>> saveBoundary(
+    int zoneId, {
+    required List<GeoPoint> points,
+    required LandType landType,
+    required double acceptedAreaM2,
+    bool useCenterAsSystemLocation = false,
+  }) async =>
+      _parse(
+        await _http.put('/api/zones/$zoneId/boundary', body: {
+          'points': _pointsJson(points),
+          'land_type': landType.apiName,
+          'accepted_area_m2': acceptedAreaM2,
+          'use_center_as_system_location': useCenterAsSystemLocation,
+        }),
+        Zone.fromJson,
+      );
+
+  @override
+  Future<Result<Zone>> clearBoundary(int zoneId) async =>
+      _parse(await _http.delete('/api/zones/$zoneId/boundary'), Zone.fromJson);
+
+  @override
+  Future<Result<List<PlaceResult>>> searchPlaces(String query) async => _parse(
+        await _http.post('/api/geo/search', body: {'query': query}),
+        (json) => [for (final r in asList(json['results'])) PlaceResult.fromJson(asMap(r))],
+      );
+
+  static List<Map<String, double>> _pointsJson(List<GeoPoint> points) =>
+      [for (final p in points) {'latitude': p.latitude, 'longitude': p.longitude}];
 
   @override
   Future<Result<String>> deleteZone(int zoneId) async {

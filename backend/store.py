@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from typing import Any
 
@@ -35,6 +36,7 @@ _UPDATABLE: dict[str, frozenset[str]] = {
         {
             "name", "plant_id", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters",
             "auto_mode", "latitude", "longitude", "location_name", "notifications_enabled",
+            "boundary_json", "land_type", "boundary_area_m2", "center_lat", "center_lon",
         }
     ),
     "sensors": frozenset({"zone_id", "name", "kind", "last_reading_id", "last_seen"}),
@@ -54,6 +56,21 @@ def _convert(value: Any) -> Any:
     if isinstance(value, bool):
         return int(value)
     return value
+
+
+def boundary_view(zone: dict) -> dict:
+    """A zone's stored land boundary as the API shows it (every field None when it has none or it is unreadable)."""
+    empty = {"boundary": None, "land_type": None, "boundary_area_m2": None, "center_latitude": None, "center_longitude": None}
+    if not zone.get("boundary_json"):
+        return empty
+    try:
+        points = [{"latitude": float(p["lat"]), "longitude": float(p["lon"])} for p in json.loads(zone["boundary_json"])]
+    except (ValueError, KeyError, TypeError):
+        return empty
+    return {
+        "boundary": points, "land_type": zone.get("land_type"), "boundary_area_m2": zone.get("boundary_area_m2"),
+        "center_latitude": zone.get("center_lat"), "center_longitude": zone.get("center_lon"),
+    }
 
 
 class Store:

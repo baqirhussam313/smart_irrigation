@@ -33,6 +33,9 @@ from models import (
     PlantSuggestRequest,
     ActivePlantRequest,
     Alert,
+    BoundaryPreview,
+    BoundaryPreviewRequest,
+    BoundarySaveRequest,
     CommandResult,
     ConfirmRequest,
     DeviceCommands,
@@ -58,6 +61,8 @@ from models import (
     Plant,
     PlantCreate,
     PlantTemplate,
+    PlaceSearchRequest,
+    PlaceSearchResponse,
     PlantUpdate,
     PumpCreate,
     PumpInfo,
@@ -87,6 +92,7 @@ from models import (
     ZoneLayout,
     ZoneUpdate,
 )
+from boundary import Boundaries, SearchTransport
 from fieldmap import FieldMap, Rect
 from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
@@ -126,6 +132,7 @@ def create_app(
     classifier: LeafDiseaseClassifier | None = None,
     gemini_transport: Transport | None = None,
     gemini_vision_transport: VisionTransport | None = None,
+    geo_search_transport: SearchTransport | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     clock = clock or _utcnow
@@ -135,6 +142,7 @@ def create_app(
     controller = SystemController(settings, clock, weather, audit, db)
     advisor = Advisor(settings, db, clock, audit, gemini_transport, gemini_vision_transport)
     field_map = FieldMap(controller, db, audit, clock)  # display-only layout; the controller never imports it
+    boundaries = Boundaries(controller, db, audit, settings, geo_search_transport)  # display and estimates only
     leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
@@ -190,6 +198,7 @@ def create_app(
     app.state.key_limiter = key_limiter
     app.state.audit = audit
     app.state.advisor = advisor
+    app.state.boundaries = boundaries
 
     # ------------------------------------------------------------ middleware
 
@@ -615,6 +624,27 @@ def create_app(
     @api.patch("/pumps/{pump_id}/position", response_model=PumpPositionResult)
     def patch_pump_position(body: MapPosition, request: Request, pump_id: int = Path(ge=1)) -> dict:
         return field_map.set_position("pump", pump_id, body.x, body.y, "admin", client_ip(request))
+
+    # --- land boundary on a real map (display and estimates only: never reaches a decision or a pump)
+
+    @api.post("/boundary/preview", response_model=BoundaryPreview)
+    async def preview_boundary(body: BoundaryPreviewRequest) -> dict:
+        await refresh_weather()  # ET0 for the water-need figure
+        return await run_in_threadpool(
+            boundaries.preview, body.points, body.zone_id, body.plant_id, body.irrigation_type
+        )
+
+    @api.put("/zones/{zone_id}/boundary", response_model=ZoneInfo)
+    def put_zone_boundary(body: BoundarySaveRequest, request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return boundaries.save(zone_id, body, "admin", client_ip(request))
+
+    @api.delete("/zones/{zone_id}/boundary", response_model=ZoneInfo)
+    def delete_zone_boundary(request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return boundaries.clear(zone_id, "admin", client_ip(request))
+
+    @api.post("/geo/search", response_model=PlaceSearchResponse)
+    def search_places(body: PlaceSearchRequest) -> dict:
+        return boundaries.search_places(body.query)
 
     # --- zones
 

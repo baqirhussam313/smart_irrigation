@@ -70,8 +70,8 @@ def test_v5_database_migrates_to_v6_and_keeps_its_data(tmp_path):
     conn.close()
     db = Database(path)
     try:
-        assert dbmodule.SCHEMA_VERSION == 6
-        assert db.query_one("PRAGMA user_version")["user_version"] == 6
+        assert dbmodule.SCHEMA_VERSION == 7
+        assert db.query_one("PRAGMA user_version")["user_version"] == 7
         zone = db.query_one("SELECT * FROM zones")
         assert zone["name"] == "حديقة" and zone["layout_x"] is None and zone["layout_w"] is None
         for table in ("sensors", "pumps"):

@@ -150,6 +150,11 @@ class Settings:
     gemini_api_key: str = field(default="", repr=False)
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = GEMINI_TIMEOUT_SECONDS
+    # Place search for the boundary editor (Nominatim, one button, never as-you-type). Off = the endpoint answers 503.
+    geo_search_enabled: bool = True
+    geo_search_url: str = "https://nominatim.openstreetmap.org/search"
+    geo_user_agent: str = "smart-irrigation-graduation-project/1.0"
+    geo_search_timeout_seconds: float = 8.0
 
     def __post_init__(self) -> None:
         self.validate()
@@ -211,4 +216,7 @@ class Settings:
             gemini_api_key=_clean_optional_key(os.getenv("GEMINI_API_KEY")),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
             gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS),
+            geo_search_enabled=_env_bool("GEO_SEARCH_ENABLED", True),
+            geo_user_agent=os.getenv("GEO_USER_AGENT", "smart-irrigation-graduation-project/1.0").strip()
+            or "smart-irrigation-graduation-project/1.0",
         )

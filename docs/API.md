@@ -163,7 +163,7 @@ Body `{"plant_id": "jasmine", "zone_id": 2}`. Accepts a plant id or a template i
 * `name` unique; `area_m2` ≥ 0 (default 0); `irrigation_type` `drip` (0.9), `sprinkler` (0.75) or `surface` (0.6); `irrigation_efficiency` 0.2–1.0 defaults from the type.
 * `sensor_ids` / `pump_ids` on PATCH replace the zone's set. A sensor or pump already in another zone is refused (`409`); move a pump with `PATCH /api/pumps/{id}` and `zone_id`.
 * `plant_id: null` on PATCH clears the plant.
-* Response: `{"zone_id", "name", "plant_id", "sensor_ids", "pump_ids", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters", "auto_mode", "created_at"}`.
+* Response: `{"zone_id", "name", "plant_id", "sensor_ids", "pump_ids", "area_m2", "irrigation_type", "irrigation_efficiency", "baseline_daily_liters", "auto_mode", "created_at", "latitude", "longitude", "location_name", "notifications_enabled", "boundary", "land_type", "boundary_area_m2", "center_latitude", "center_longitude"}`. The last five are `null` until a land boundary is saved (see *Land boundary*).
 
 ### `DELETE /api/zones/{id}`
 Stops every pump of the zone first (reason `zone_deleted`, accounted to the daily cap), then deletes the zone with its alerts, decisions and daily stats. Its sensors and pumps are kept with `zone_id: null` and can be put into another zone. Response `{"ok": true, "message_ar": "...", "pumps_stopped": 1}`. When the first (main) zone is deleted the legacy routes without `zone_id` move to the next zone, or answer `404 zone_not_found` when none is left.
@@ -269,7 +269,7 @@ Returns `{"pump_id", "device_id", "zone_id", "kind", "name", "flow_lpm", "flow_e
 
 ## Field map (`X-API-Key`)
 
-A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 6`.
+A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 7`.
 
 * A **zone** is a rectangle `{x, y, width, height}` in fractions (0..1) of the map. `x + width` and `y + height` must be at most 1, each side at least `0.05`. Rectangles never overlap (touching edges is fine).
 * A **sensor** or **pump** has `{x, y}` (0..1) as a fraction of **its own zone's rectangle**, so moving or resizing a zone carries them along. Without a stored position the map places them on a row inside the zone (sensors above, pumps below). Moving a sensor or pump to another zone forgets its position.
@@ -303,6 +303,30 @@ Everything the edit mode saves, **all or nothing**: `{"zones": [{"zone_id", "x",
 At most 50 zones, 200 sensors and 200 pumps (`422` beyond that), each id once (`422 duplicate_ids`). The final layout is validated as a whole (so two zones can swap places), including overlaps with zones not in the batch. Any refusal (`409 layout_overlap`, `404`, `409 not_in_zone`, `422`) leaves the database untouched. Returns `{"ok": true, "zones": 2, "sensors": 1, "pumps": 1}`.
 
 Every write (`map_zone_layout`, `map_position_sensor|pump`, `map_layout_batch`, and `map_autolayout` by `system`) is in the audit log.
+
+## Land boundary on a real map (`X-API-Key`)
+
+The user draws the polygon of a zone's land on a real map; the server computes the area and centre. **Display and estimates only:** `geo.py` and `boundary.py` are never imported by the controller, the rules, the store, the pump safety code or the Gemini advisor (a test checks the imports statically), a save never starts, stops or limits a pump, and **Gemini never receives coordinates, polygons or the centre** (a test reads every prompt). The only effects of a confirmed save are: the stored polygon, the zone's `area_m2` (which feeds the advisory water-need estimate, shown to the user first) and, only when the user ticked it, the system location.
+
+Database (`SCHEMA_VERSION = 7`): `zones.boundary_json`, `land_type` (`farmland|garden|other`), `boundary_area_m2`, `center_lat`, `center_lon`. All nullable, so zones without a boundary work exactly as before. A per-zone weather location (`latitude`/`longitude`) is a different thing and is never touched by a boundary.
+
+Rules (error `422` with a stable `code` and an Arabic `message`): 3 to 50 vertices (`boundary_too_few_points`, `boundary_too_many_points`); latitude -90..90 and longitude -180..180 (`boundary_out_of_range`); at most 0.5° across (`boundary_too_wide`); no two vertices closer than 1 cm (`boundary_duplicate_vertex`); no self-intersection, touching vertex or fold back (`boundary_self_intersect`); area from 1 m² to 1,000,000 m² = 100 ha (`boundary_area_too_small`, `boundary_area_too_large`). Overlapping another zone's boundary is `409 boundary_overlap` (sharing only an edge is fine). The ring is open: do not repeat the first vertex at the end.
+
+Area: WGS84 ellipsoid (authalic latitude, equal-area integration), rounded to 0.1 m². Edges are straight in that plane instead of true geodesics; for 100 ha the difference is far below 1 m². The tests compare it with an independent numerical integral of the ellipsoid and with a 100 m square; there is no runtime dependency for it.
+
+### `POST /api/boundary/preview`
+`{"points": [{"latitude", "longitude"}, ...], "zone_id"?: 1, "plant_id"?: "...", "irrigation_type"?: "drip"}`. Writes nothing. Returns `{"area_m2", "perimeter_m", "vertices", "center": {"latitude", "longitude"}, "current": {"area_m2", "daily_liters", "warnings"} | null, "projected": {...same...}, "location_suggestion": {"latitude", "longitude", "current_latitude", "current_longitude", "current_name", "distance_km", "differs"}, "estimate_note_ar"}`. `daily_liters = area_m2 × ET0 × Kc ÷ efficiency` (the same formula as `water-need`), `null` with Arabic warnings when the plant, its Kc or the area is missing. `current` is `null` without `zone_id`.
+
+### `PUT /api/zones/{id}/boundary`
+`{"points": [...], "land_type": "farmland|garden|other", "accepted_area_m2": 10327.8, "use_center_as_system_location": false}`. `accepted_area_m2` is the area the user saw and confirmed; a different server value is `409 area_not_confirmed` and nothing is written. On success the zone's `area_m2` becomes the confirmed area. `use_center_as_system_location` is `false` unless the user explicitly agreed; the centre is otherwise only a suggestion. Audit: `zone_boundary_set` with the vertex count, areas and land type, **never the coordinates**. Returns the zone.
+
+### `DELETE /api/zones/{id}/boundary`
+Forgets the boundary; the zone keeps its `area_m2`. Audit `zone_boundary_clear`. Returns the zone.
+
+### `POST /api/geo/search`
+`{"query": "..."}` (2–100 characters) → `{"results": [{"name", "latitude", "longitude"}], "attribution": "© OpenStreetMap contributors"}`, at most 5. Calls Nominatim from the server, one request per button press (the app never searches while typing), at most **one request per second** for the whole application (`429 geo_search_rate_limited` with `retry_after_seconds`), repeats answered from a small in-memory cache. The search text is never logged. `GEO_SEARCH_ENABLED=false` switches it off (`503 geo_search_disabled`); an unreachable service is `502 geo_search_failed`. `GEO_USER_AGENT` sets the identifying User-Agent (set it to your app name and contact). Nominatim policy: https://operations.osmfoundation.org/policies/nominatim/.
+
+**Map tiles** are loaded by the app directly from `tile.openstreetmap.org` for interactive viewing only (no prefetching, no offline use, attribution always visible, `userAgentPackageName` set). If no tile ever loads the app returns to the 2D plan with an Arabic message.
 
 ## Weather, alerts, scanner (`X-API-Key`)
 

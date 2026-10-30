@@ -41,7 +41,7 @@ from models import (
 )
 from security import ApiError, AuditLogger, hash_token
 from stats import day_fraction, generate_history, summarize, window_start
-from store import Store, iso, parse_dt
+from store import Store, boundary_view, iso, parse_dt
 from water import DEFAULT_IRRIGATION_TYPE, IRRIGATION_EFFICIENCY_DEFAULTS, compute_water_need
 from weather import WeatherService
 
@@ -1377,6 +1377,7 @@ class SystemController:
             "longitude": zone["longitude"],
             "location_name": zone["location_name"],
             "notifications_enabled": zone["notifications_enabled"],
+            **boundary_view(zone),
         }
 
     def list_zones(self) -> list[dict]:

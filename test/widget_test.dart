@@ -327,6 +327,9 @@ void main() {
     expect(find.text('نخيل'), findsOneWidget);
 
     await _tapText(tester, 'إنشاء المجموعة');
+    // A new zone offers to draw its land right away; skipping it is fine.
+    expect(find.text('ارسم الآن'), findsOneWidget);
+    await _tapText(tester, 'إلغاء');
     expect(find.text('بستان النخيل'), findsWidgets);
     expect(find.text('النبات: نخيل'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());

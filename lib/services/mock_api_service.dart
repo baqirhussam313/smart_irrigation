@@ -5,9 +5,11 @@ import 'package:flutter/foundation.dart';
 
 import '../core/app_exception.dart';
 import '../core/map_geometry.dart';
+import '../core/geo.dart';
 import '../core/result.dart';
 import '../models/ai_advice.dart';
 import '../models/alert.dart';
+import '../models/boundary.dart';
 import '../models/device.dart';
 import '../models/device_status.dart';
 import '../models/field_map.dart';
@@ -119,6 +121,10 @@ class _MZone {
   bool notifications = true;
   Rect? layout; // the zone's rectangle on the field map (fractions 0..1), display only
   DateTime? emergencyAt; // when this zone's emergency stop was last pressed
+  List<GeoPoint>? boundary; // the land drawn on a real map, display and estimates only
+  LandType? landType;
+  double? boundaryArea;
+  GeoPoint? boundaryCenter;
 
   // This zone's own simulated soil and tank.
   double moisture = 52;
@@ -374,6 +380,14 @@ class MockApiService implements IrrigationApi {
         autoMode: z.auto,
         location: z.location,
         notificationsEnabled: z.notifications,
+        boundary: z.boundary == null
+            ? null
+            : BoundaryInfo(
+                points: z.boundary!,
+                landType: z.landType ?? LandType.other,
+                areaM2: z.boundaryArea ?? z.areaM2,
+                center: z.boundaryCenter ?? z.boundary!.first,
+              ),
       );
 
   // ---------------------------------------------------------------- simulation
@@ -1684,6 +1698,146 @@ class MockApiService implements IrrigationApi {
       }
     }
     return _respond(() => _zoneModel(zone));
+  }
+
+  // ---------------------------------------------------------------- land boundary (display and estimates only)
+
+  static const _mockEt0 = 6.0; // mm/day, the same fixed value the backend's mock weather uses
+  static const _efficiency = {
+    IrrigationType.drip: 0.9,
+    IrrigationType.sprinkler: 0.75,
+    IrrigationType.surface: 0.6,
+  };
+
+  AppException _geoRefusal(GeoError error) =>
+      AppException(AppErrorType.validation, error.messageAr, code: error.code, statusCode: 422);
+
+  AppException? _boundaryOverlap(List<GeoPoint> points, int? zoneId) {
+    for (final other in _zones.values) {
+      if (other.id == zoneId || other.boundary == null) continue;
+      if (Geo.overlap(points, other.boundary!)) {
+        return AppException(AppErrorType.refused, 'حدود الأرض تتداخل مع حدود المجموعة «${other.name}».',
+            code: 'boundary_overlap', statusCode: 409);
+      }
+    }
+    return null;
+  }
+
+  WaterFigure _waterFigure(double area, _MZone? zone, IrrigationType type) {
+    final plant = zone?.plantId == null ? null : _plants[zone!.plantId];
+    final warnings = <String>[];
+    if (plant == null) {
+      warnings.add('لم يتم اختيار نبات لهذه المنطقة، لا يمكن حساب الاحتياج المائي.');
+    } else if (plant.kc == null) {
+      warnings.add('معامل المحصول (Kc) غير محدد لنبات هذه المنطقة. أدخل قيمته من مصدر موثوق (مثل نشرة FAO-56).');
+    }
+    if (area <= 0) warnings.add('مساحة المنطقة صفر أو غير محددة.');
+    final ok = warnings.isEmpty;
+    final liters = ok ? ((area * _mockEt0 * plant!.kc! / _efficiency[type]!) * 10).round() / 10 : null;
+    return WaterFigure(areaM2: area, dailyLiters: liters, warnings: warnings);
+  }
+
+  @override
+  Future<Result<BoundaryPreview>> previewBoundary(List<GeoPoint> points, {int? zoneId}) {
+    final zone = zoneId == null ? null : _zones[zoneId];
+    if (zoneId != null && zone == null) return _refuse(_zoneNotFound);
+    final BoundaryMeasure measured;
+    try {
+      measured = Geo.measure(points);
+    } on GeoError catch (e) {
+      return _refuse(_geoRefusal(e));
+    }
+    final overlap = _boundaryOverlap(points, zoneId);
+    if (overlap != null) return _refuse(overlap);
+    final type = zone?.irrigationType ?? IrrigationType.drip;
+    final here = GeoPoint(_location.latitude, _location.longitude);
+    final distance = Geo.distanceKm(measured.center, here);
+    return _respond(() => BoundaryPreview(
+          areaM2: measured.areaM2,
+          perimeterM: measured.perimeterM,
+          vertices: points.length,
+          center: measured.center,
+          current: zone == null ? null : _waterFigure(zone.areaM2, zone, type),
+          projected: _waterFigure(measured.areaM2, zone, type),
+          locationSuggestion: LocationSuggestion(
+            suggested: measured.center,
+            current: here,
+            currentName: _location.name,
+            distanceKm: (distance * 100).round() / 100,
+            differs: distance >= 0.5,
+          ),
+          noteAr: 'المساحة محسوبة من الحدود التي رسمتها، والاحتياج المائي تقدير استشاري ولا يغيّر أوامر المضخات.',
+        ));
+  }
+
+  @override
+  Future<Result<Zone>> saveBoundary(
+    int zoneId, {
+    required List<GeoPoint> points,
+    required LandType landType,
+    required double acceptedAreaM2,
+    bool useCenterAsSystemLocation = false,
+  }) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    final BoundaryMeasure measured;
+    try {
+      measured = Geo.measure(points);
+    } on GeoError catch (e) {
+      return _refuse(_geoRefusal(e));
+    }
+    if ((acceptedAreaM2 - measured.areaM2).abs() > 0.1) {
+      return _refuse(AppException(
+          AppErrorType.refused, 'المساحة المحسوبة ${measured.areaM2} م² تختلف عن التي أكّدتها. راجع الأرقام وأكّد من جديد.',
+          code: 'area_not_confirmed', statusCode: 409));
+    }
+    final overlap = _boundaryOverlap(points, zoneId);
+    if (overlap != null) return _refuse(overlap);
+    zone
+      ..boundary = List.of(points)
+      ..landType = landType
+      ..boundaryArea = measured.areaM2
+      ..boundaryCenter = measured.center
+      ..areaM2 = measured.areaM2;
+    if (useCenterAsSystemLocation) {
+      final hour = simulatedHour;
+      final day = _simNow().add(estimatedOffset(_location.longitude));
+      _location = AppLocation(latitude: measured.center.latitude, longitude: measured.center.longitude);
+      _setSimulatedTime(day, hour);
+    }
+    return _respond(() => _zoneModel(zone));
+  }
+
+  @override
+  Future<Result<Zone>> clearBoundary(int zoneId) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    zone
+      ..boundary = null
+      ..landType = null
+      ..boundaryArea = null
+      ..boundaryCenter = null;
+    return _respond(() => _zoneModel(zone));
+  }
+
+  static const _knownPlaces = [
+    ('بغداد، العراق', GeoPoint(33.3152, 44.3661)),
+    ('البصرة، العراق', GeoPoint(30.5085, 47.7835)),
+    ('الموصل، العراق', GeoPoint(36.3350, 43.1189)),
+    ('أربيل، العراق', GeoPoint(36.1911, 44.0092)),
+  ];
+
+  @override
+  Future<Result<List<PlaceResult>>> searchPlaces(String query) {
+    final q = query.trim();
+    if (q.length < 2) {
+      return _refuse(const AppException(AppErrorType.validation, 'اكتب حرفين على الأقل.',
+          code: 'validation_error', statusCode: 422));
+    }
+    return _respond(() => [
+          for (final (name, point) in _knownPlaces)
+            if (name.contains(q)) PlaceResult(name: name, point: point),
+        ]);
   }
 
   @override

@@ -183,6 +183,43 @@ class ZoneUpdate(StrictModel):
         return self
 
 
+# ---------------------------------------------------------------- land boundary (display and estimation only)
+
+LandType = Literal["farmland", "garden", "other"]
+
+
+class BoundaryPoint(BaseModel):
+    latitude: float
+    longitude: float
+
+
+class BoundaryPointIn(StrictModel):
+    """Range checks happen in geo.py so the user gets a clear Arabic message instead of a generic validation error."""
+
+    latitude: float
+    longitude: float
+
+
+class BoundaryPreviewRequest(StrictModel):
+    points: list[BoundaryPointIn] = Field(max_length=200)
+    zone_id: int | None = Field(default=None, ge=1, description="The zone being edited; excluded from the overlap check")
+    plant_id: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    irrigation_type: IrrigationType | None = None
+
+
+class BoundarySaveRequest(StrictModel):
+    points: list[BoundaryPointIn] = Field(max_length=200)
+    land_type: LandType
+    accepted_area_m2: float = Field(gt=0, description="The area the user saw and confirmed; it must match the server's")
+    use_center_as_system_location: StrictBool = Field(
+        default=False, description="Only true when the user confirmed 'use the centre as the system location'"
+    )
+
+
+class PlaceSearchRequest(StrictModel):
+    query: str = Field(min_length=2, max_length=100)
+
+
 # ---------------------------------------------------------------- field map (display only)
 
 MapMoistureState = Literal["dry", "ok", "wet", "unknown"]
@@ -675,6 +712,12 @@ class ZoneInfo(BaseModel):
     longitude: float | None = None
     location_name: str | None = None
     notifications_enabled: StrictBool = True
+    # The land boundary drawn on the real map (display and estimation only). All null for zones without one.
+    boundary: list["BoundaryPoint"] | None = None
+    land_type: LandType | None = None
+    boundary_area_m2: float | None = None
+    center_latitude: float | None = None
+    center_longitude: float | None = None
 
 
 class LocationInfo(BaseModel):
@@ -822,3 +865,51 @@ class AiReportSummary(BaseModel):
     text_ar: str
     source: Literal["ai", "template"]
     generated_at: datetime
+
+
+# ---------------------------------------------------------------- land boundary: responses
+
+
+class BoundaryCenter(BaseModel):
+    latitude: float
+    longitude: float
+
+
+class BoundaryNumbers(BaseModel):
+    area_m2: float
+    daily_liters: float | None
+    warnings: list[WaterWarning]
+
+
+class LocationSuggestion(BaseModel):
+    """The boundary's centre offered as the system location. Nothing changes until the user confirms it."""
+
+    latitude: float
+    longitude: float
+    current_latitude: float
+    current_longitude: float
+    current_name: str | None
+    distance_km: float
+    differs: bool
+
+
+class BoundaryPreview(BaseModel):
+    area_m2: float
+    perimeter_m: float
+    vertices: int
+    center: BoundaryCenter
+    current: BoundaryNumbers | None
+    projected: BoundaryNumbers
+    location_suggestion: LocationSuggestion
+    estimate_note_ar: str
+
+
+class PlaceResult(BaseModel):
+    name: str
+    latitude: float
+    longitude: float
+
+
+class PlaceSearchResponse(BaseModel):
+    results: list[PlaceResult]
+    attribution: str = "© OpenStreetMap contributors"

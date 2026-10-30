@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
 import '../core/dropdown_utils.dart';
+import '../core/result.dart';
 import '../core/validators.dart';
 import '../models/irrigation_advice.dart';
 import '../models/plant.dart';
@@ -11,8 +12,10 @@ import '../providers/devices_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
 import 'add_plant_screen.dart';
+import 'boundary_editor_screen.dart';
 import 'devices_screen.dart';
 
 /// مجموعة جديدة / تعديل المجموعة — name, plant, area, irrigation type and the sensors and pumps of the zone.
@@ -40,12 +43,16 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
   late final Set<int> _pumps;
   bool _saving = false;
 
+  /// The zone being edited, refreshed after the boundary editor saved (it changes the area).
+  Zone? _zone;
+
   bool get _editing => widget.zone != null;
 
   @override
   void initState() {
     super.initState();
     final zone = widget.zone;
+    _zone = zone;
     _name = TextEditingController(text: zone?.name ?? '');
     _area = TextEditingController(text: zone == null ? '0' : formatNumber(zone.areaM2));
     _type = zone?.irrigationType ?? IrrigationType.drip;
@@ -120,7 +127,34 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
       result,
       onSuccess: (zone) => _editing ? 'تم حفظ تعديلات "${zone.name}".' : 'تمت إضافة المجموعة "${zone.name}".',
     );
-    if (result.isSuccess) Navigator.of(context).pop(true);
+    if (result case Success(:final value) when !_editing) {
+      // A new zone can have its land drawn right away; skipping it is fine and it can be done later.
+      final draw = await showConfirmDialog(
+        context,
+        title: 'حدود الأرض',
+        message: 'هل تريد رسم حدود أرض المجموعة على الخريطة الآن؟ ستُحسب المساحة تلقائياً وتؤكدها قبل الحفظ.',
+        confirmLabel: 'ارسم الآن',
+        icon: Icons.map_rounded,
+      );
+      if (draw && mounted) await _openBoundary(value);
+    }
+    if (result.isSuccess && mounted) Navigator.of(context).pop(true);
+  }
+
+  Future<Zone?> _openBoundary(Zone zone) => Navigator.of(context).push<Zone>(
+        MaterialPageRoute(builder: (_) => BoundaryEditorScreen(zone: zone)),
+      );
+
+  Future<void> _editBoundary() async {
+    final zone = _zone;
+    if (zone == null) return;
+    final saved = await _openBoundary(zone);
+    if (saved == null || !mounted) return;
+    // The confirmed area is now the zone's area: show it in the form so saving the form cannot undo it.
+    setState(() {
+      _zone = saved;
+      _area.text = formatNumber(saved.areaM2);
+    });
   }
 
   @override
@@ -176,11 +210,12 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
                 ),
               ),
               const SizedBox(height: 8),
+              if (_editing) _boundaryCard(),
               TextFormField(
                 controller: _area,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(labelText: 'المساحة (م²)', helperText: 'تُستخدم لحساب الاحتياج المائي'),
-                validator: (v) => validateRange(v, label: 'المساحة', min: 0, max: 100000),
+                validator: (v) => validateRange(v, label: 'المساحة', min: 0, max: 1000000),
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<IrrigationType>(
@@ -253,6 +288,38 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _boundaryCard() {
+    final boundary = _zone?.boundary;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GlowCard(
+        key: const ValueKey('zone-boundary-card'),
+        active: boundary != null,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('حدود الأرض على الخريطة', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              boundary == null
+                  ? 'لم تُرسم حدود لهذه المجموعة. ارسمها لتُحسب المساحة والموقع تلقائياً.'
+                  : '${boundary.landType.labelAr} · ${areaText(boundary.areaM2)}',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const ValueKey('zone-draw-boundary'),
+              onPressed: _saving ? null : _editBoundary,
+              icon: const Icon(Icons.map_rounded),
+              label: Text(boundary == null ? 'ارسم حدود الأرض' : 'عدّل الحدود'),
+            ),
+          ],
         ),
       ),
     );

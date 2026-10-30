@@ -1,4 +1,5 @@
 import '../core/json.dart';
+import 'boundary.dart';
 import 'irrigation_advice.dart';
 
 enum IrrigationType {
@@ -28,6 +29,7 @@ class Zone {
     required this.autoMode,
     this.location,
     this.notificationsEnabled = true,
+    this.boundary,
   });
 
   final int id;
@@ -45,6 +47,9 @@ class Zone {
   /// Whether this zone's alerts raise notifications. Alerts of one zone never notify under another zone.
   final bool notificationsEnabled;
 
+  /// The land boundary drawn on a real map, or null when the zone has none.
+  final BoundaryInfo? boundary;
+
   int get sensorCount => sensorIds.length;
   int get pumpCount => pumpIds.length;
 
@@ -59,6 +64,7 @@ class Zone {
         autoMode: autoMode ?? this.autoMode,
         location: location,
         notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
+        boundary: boundary,
       );
 
   factory Zone.fromJson(Map<String, dynamic> json) => Zone(
@@ -78,6 +84,7 @@ class Zone {
               )
             : null,
         notificationsEnabled: asBool(json['notifications_enabled'], true),
+        boundary: BoundaryInfo.fromZoneJson(json),
       );
 }
 
