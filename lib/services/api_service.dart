@@ -58,6 +58,9 @@ abstract interface class IrrigationApi {
   /// Saves what the map edit mode changed, all together or not at all (`409 layout_overlap` and nothing changes).
   Future<Result<bool>> saveMapLayout(MapLayoutEdit edit);
 
+  /// Real positions of sensors and pumps, each inside its own zone's boundary. Display only.
+  Future<Result<bool>> saveGeoLayout(GeoLayoutEdit edit);
+
   Future<Result<ScanResult>> scanLeaf(
     Uint8List bytes, {
     required String filename,
@@ -341,6 +344,12 @@ class ApiService implements IrrigationApi {
 
   @override
   Future<Result<FieldMap>> getFieldMap() async => _parse(await _http.get('/api/map'), FieldMap.fromJson);
+
+  @override
+  Future<Result<bool>> saveGeoLayout(GeoLayoutEdit edit) async {
+    final raw = await _http.put('/api/map/geo-layout', body: edit.toJson());
+    return _parse(raw, (_) => true);
+  }
 
   @override
   Future<Result<bool>> saveMapLayout(MapLayoutEdit edit) async {

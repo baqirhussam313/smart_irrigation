@@ -38,6 +38,8 @@ from models import (
     BoundarySaveRequest,
     CommandResult,
     ConfirmRequest,
+    GeoLayoutBatch,
+    GeoLayoutResult,
     DeviceCommands,
     DeviceCreate,
     DeviceCreated,
@@ -604,7 +606,7 @@ def create_app(
 
     @api.get("/map", response_model=MapResponse)
     def get_map() -> dict:
-        return field_map.build()
+        return boundaries.decorate_map(field_map.build())  # the real-map data is added here, not inside FieldMap
 
     @api.put("/map/layout", response_model=MapBatchResult)
     def put_map_layout(body: MapLayoutBatch, request: Request) -> dict:
@@ -641,6 +643,10 @@ def create_app(
     @api.delete("/zones/{zone_id}/boundary", response_model=ZoneInfo)
     def delete_zone_boundary(request: Request, zone_id: int = Path(ge=1)) -> dict:
         return boundaries.clear(zone_id, "admin", client_ip(request))
+
+    @api.put("/map/geo-layout", response_model=GeoLayoutResult)
+    def put_geo_layout(body: GeoLayoutBatch, request: Request) -> dict:
+        return boundaries.set_geo_layout(body.sensors, body.pumps, "admin", client_ip(request))
 
     @api.post("/geo/search", response_model=PlaceSearchResponse)
     def search_places(body: PlaceSearchRequest) -> dict:

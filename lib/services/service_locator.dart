@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart' show TileProvider;
 
 import '../core/http_client.dart';
 import '../models/app_settings.dart';
@@ -8,6 +9,7 @@ import 'mock_api_service.dart';
 import 'notification_service.dart';
 import 'report_service.dart';
 import 'settings_store.dart';
+import '../widgets/osm_tile_provider.dart' show TileHealth;
 
 typedef ApiFactory = IrrigationApi Function(AppSettings settings, SettingsStore store);
 
@@ -20,6 +22,7 @@ class ServiceLocator extends ChangeNotifier {
     ReportService? reports,
     DeviceLocationService? deviceLocation,
     ApiFactory? apiFactory,
+    this.tileProviderFactory,
   })  : reports = reports ?? ReportService(),
         deviceLocation = deviceLocation ?? GeolocatorLocationService(),
         _apiFactory = apiFactory ?? defaultApiFactory;
@@ -29,6 +32,9 @@ class ServiceLocator extends ChangeNotifier {
   final ReportService reports;
   final DeviceLocationService deviceLocation;
   final ApiFactory _apiFactory;
+
+  /// Builds the map tile provider. Null means the real OpenStreetMap one; tests pass one that needs no internet.
+  final TileProvider Function(TileHealth health)? tileProviderFactory;
 
   IrrigationApi? _api;
   AppSettings _settings = AppSettings.defaults;

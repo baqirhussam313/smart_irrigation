@@ -261,6 +261,12 @@ def polygons_overlap(a: Sequence[LatLon], b: Sequence[LatLon]) -> bool:
     )
 
 
+def contains(points: Sequence[LatLon], p: LatLon) -> bool:
+    """True when `p` is inside the polygon or exactly on its edge (a sensor placed on the fence is still on the land)."""
+    plane = _plane_for(list(points) + [p])
+    return _point_state([plane.to_xy(q) for q in points], plane.to_xy(p)) != "outside"
+
+
 def distance_km(a: LatLon, b: LatLon) -> float:
     """Great-circle distance, only used to tell the user how far a suggested location is from the current one."""
     p1, p2 = math.radians(a.lat), math.radians(b.lat)

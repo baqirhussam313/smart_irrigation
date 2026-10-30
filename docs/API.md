@@ -269,7 +269,7 @@ Returns `{"pump_id", "device_id", "zone_id", "kind", "name", "flow_lpm", "flow_e
 
 ## Field map (`X-API-Key`)
 
-A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 7`.
+A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 8`.
 
 * A **zone** is a rectangle `{x, y, width, height}` in fractions (0..1) of the map. `x + width` and `y + height` must be at most 1, each side at least `0.05`. Rectangles never overlap (touching edges is fine).
 * A **sensor** or **pump** has `{x, y}` (0..1) as a fraction of **its own zone's rectangle**, so moving or resizing a zone carries them along. Without a stored position the map places them on a row inside the zone (sensors above, pumps below). Moving a sensor or pump to another zone forgets its position.
@@ -303,6 +303,17 @@ Everything the edit mode saves, **all or nothing**: `{"zones": [{"zone_id", "x",
 At most 50 zones, 200 sensors and 200 pumps (`422` beyond that), each id once (`422 duplicate_ids`). The final layout is validated as a whole (so two zones can swap places), including overlaps with zones not in the batch. Any refusal (`409 layout_overlap`, `404`, `409 not_in_zone`, `422`) leaves the database untouched. Returns `{"ok": true, "zones": 2, "sensors": 1, "pumps": 1}`.
 
 Every write (`map_zone_layout`, `map_position_sensor|pump`, `map_layout_batch`, and `map_autolayout` by `system`) is in the audit log.
+
+### Real map: the zone's boundary and real positions of sensors and pumps (stage 2)
+
+`GET /api/map` also carries what the **real map** needs, added by `boundary.py` (the 2D `FieldMap` code is unchanged and never imports it): every zone has `boundary` (list of `{latitude, longitude}`) · `land_type` · `center_latitude` · `center_longitude` (all `null` without a boundary), and every sensor and pump has `geo` = `{latitude, longitude}` or `null`. The 2D `layout`, `x` and `y` are unchanged and stay the source of the plan. **Which drawing is shown (app rule, no contradiction):** a zone with a boundary is drawn on the real map, by coordinates, while OpenStreetMap tiles can load; every other case (no boundary, no internet, tiles failing) shows the 2D plan, and the user can switch by hand. A real position (`geo`) is **only reported while it is inside its zone's current boundary**: shrink the boundary or move the sensor to another zone and it simply reads `null` again.
+
+`SCHEMA_VERSION = 8` adds nullable `sensors.geo_lat/geo_lon` and `pumps.geo_lat/geo_lon`. They are display only: no pump, rule, decision or Gemini prompt reads them.
+
+### `PUT /api/map/geo-layout`
+`{"sensors": [{"sensor_id", "latitude", "longitude"}], "pumps": [{"pump_id", "latitude", "longitude"}]}` (up to 200 each), applied **all or nothing**. Every point must be inside the boundary of the item's own zone (a point exactly on the edge counts): `422 position_outside_boundary` otherwise; a zone without a boundary is `409 zone_without_boundary`; an item in no zone is `409 not_in_zone`; unknown ids `404`. Returns `{"ok": true, "sensors": n, "pumps": n}`. Audit `map_geo_layout` records the **counts only**, never coordinates.
+
+**The aerial photo** (a drone shot or any photo the user owns, pinned by its four corners) is **never sent to the server**: the image and its corners live on the user's device only, like the plan's background photo, and the server has no route that accepts them. The app keeps three corners and derives the fourth so the photo is always a parallelogram (what `RotatedOverlayImage` can draw); dragging a corner moves the opposite one through the centre; a mirrored or absurdly small/large placement is refused.
 
 ## Land boundary on a real map (`X-API-Key`)
 

@@ -91,6 +91,7 @@ class _MSensor {
   int? zoneId;
   Offset? pos; // inside the zone's rectangle (fractions), drawn for [posZone]
   int? posZone;
+  GeoPoint? geo; // real position on the land, shown only while inside its zone's boundary
 }
 
 class _MPump {
@@ -104,6 +105,7 @@ class _MPump {
   int? zoneId;
   Offset? pos;
   int? posZone;
+  GeoPoint? geo;
   final _PumpRuntime rt = _PumpRuntime();
 }
 
@@ -1423,6 +1425,9 @@ class MockApiService implements IrrigationApi {
             ],
             criticalAlert: alerts.any((a) => a.severity == AlertSeverity.critical),
             emergencyStop: _stopState(pumps, [_emergencyAllAt, zone.emergencyAt]),
+            boundary: zone.boundary,
+            landType: zone.landType,
+            center: zone.boundaryCenter,
             sensors: [
               for (var i = 0; i < sensors.length; i++)
                 MapSensorItem(
@@ -1431,6 +1436,7 @@ class MockApiService implements IrrigationApi {
                   online: _online(now),
                   x: sensors[i].posZone == zone.id && sensors[i].pos != null ? sensors[i].pos!.dx : sensorSlots[i].$1,
                   y: sensors[i].posZone == zone.id && sensors[i].pos != null ? sensors[i].pos!.dy : sensorSlots[i].$2,
+                  geo: _shownGeo(zone, sensors[i].geo),
                 ),
             ],
             pumps: [
@@ -1442,6 +1448,7 @@ class MockApiService implements IrrigationApi {
                   running: pumps[i].rt.running,
                   x: pumps[i].posZone == zone.id && pumps[i].pos != null ? pumps[i].pos!.dx : pumpSlots[i].$1,
                   y: pumps[i].posZone == zone.id && pumps[i].pos != null ? pumps[i].pos!.dy : pumpSlots[i].$2,
+                  geo: _shownGeo(zone, pumps[i].geo),
                 ),
             ],
           ));
@@ -1460,6 +1467,54 @@ class MockApiService implements IrrigationApi {
         code: code,
         statusCode: status,
       );
+
+  /// A real position counts only while it is inside its zone's current boundary (same rule as the server).
+  GeoPoint? _shownGeo(_MZone zone, GeoPoint? geo) {
+    final ring = zone.boundary;
+    if (geo == null || ring == null || !Geo.contains(ring, geo)) return null;
+    return geo;
+  }
+
+  @override
+  Future<Result<bool>> saveGeoLayout(GeoLayoutEdit edit) {
+    // Same rules as the server: everything is checked first, so a refusal changes nothing.
+    final writes = <void Function()>[];
+    for (final entry in [...edit.sensors.entries.map((e) => (true, e)), ...edit.pumps.entries.map((e) => (false, e))]) {
+      final isSensor = entry.$1;
+      final id = entry.$2.key;
+      final sensor = isSensor ? _sensors[id] : null;
+      final pump = isSensor ? null : _pumps[id];
+      if (sensor == null && pump == null) {
+        return _refuse(AppException(AppErrorType.notFound, isSensor ? 'الحساس غير موجود.' : 'المضخة غير موجودة.',
+            code: isSensor ? 'sensor_not_found' : 'pump_not_found', statusCode: 404));
+      }
+      final zoneId = sensor?.zoneId ?? pump!.zoneId;
+      final zone = zoneId == null ? null : _zones[zoneId];
+      if (zone == null) {
+        return _refuse(const AppException(AppErrorType.refused, 'ضع العنصر في مجموعة أولاً ثم حدّد موقعه على الخريطة.',
+            code: 'not_in_zone', statusCode: 409));
+      }
+      if (zone.boundary == null) {
+        return _refuse(const AppException(
+            AppErrorType.refused, 'ارسم حدود المجموعة أولاً ثم ضع عناصرها على الخريطة الحقيقية.',
+            code: 'zone_without_boundary', statusCode: 409));
+      }
+      final point = entry.$2.value;
+      if (!Geo.contains(zone.boundary!, point)) {
+        final name = sensor?.name ?? pump!.name;
+        return _refuse(AppException(AppErrorType.validation, 'موقع «$name» خارج حدود أرض مجموعته. ضعه داخل الحدود.',
+            code: 'position_outside_boundary', statusCode: 422));
+      }
+      writes.add(() {
+        if (sensor != null) sensor.geo = point;
+        if (pump != null) pump.geo = point;
+      });
+    }
+    for (final write in writes) {
+      write();
+    }
+    return _respond(() => true);
+  }
 
   @override
   Future<Result<bool>> saveMapLayout(MapLayoutEdit edit) async {

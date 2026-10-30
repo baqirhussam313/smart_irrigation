@@ -16,6 +16,7 @@ import '../services/api_service.dart';
 import '../services/service_locator.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
+import '../widgets/osm_attribution.dart';
 import '../widgets/osm_tile_provider.dart';
 
 /// حدود الأرض — draw the polygon of a zone's land on a real map. The area and centre are computed from it and the user
@@ -63,7 +64,9 @@ class _BoundaryEditorScreenState extends State<BoundaryEditorScreen> {
     super.initState();
     _ownsHealth = widget.tileHealth == null;
     _health = widget.tileHealth ?? TileHealth();
-    _tiles = widget.tileProvider ?? OsmTileProvider(health: _health);
+    _tiles = widget.tileProvider ??
+        context.read<ServiceLocator>().tileProviderFactory?.call(_health) ??
+        OsmTileProvider(health: _health);
     _health.addListener(_onTileHealth);
     final boundary = widget.zone.boundary;
     _points = [...?boundary?.points];
@@ -362,33 +365,10 @@ class _BoundaryEditorScreenState extends State<BoundaryEditorScreen> {
               ),
           ],
         ),
-        const _Attribution(),
+        const OsmAttribution(),
       ],
     );
   }
-}
-
-/// The OpenStreetMap licence attribution the tile policy requires: always visible, bottom corner, never behind a toggle.
-class _Attribution extends StatelessWidget {
-  const _Attribution();
-
-  @override
-  Widget build(BuildContext context) => const SafeArea(
-        child: Align(
-          alignment: Alignment.bottomRight,
-          child: DecoratedBox(
-            decoration: BoxDecoration(color: Color(0xCC121212)),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: Text(
-                osmAttribution,
-                textDirection: TextDirection.ltr,
-                style: TextStyle(fontSize: 11, color: AppColors.textPrimary),
-              ),
-            ),
-          ),
-        ),
-      );
 }
 
 class _Confirmation {

@@ -188,10 +188,6 @@ def _genai_vision_transport(api_key: str) -> VisionTransport:
     return call
 
 
-def _round_coord(value: float | None) -> float | None:
-    return None if value is None else round(float(value), 1)
-
-
 class Advisor:
     def __init__(
         self,
@@ -314,7 +310,6 @@ class Advisor:
             "zones_using_it": [
                 {"irrigation_type": z.get("irrigation_type"), "area_m2": z.get("area_m2")} for z in zones
             ],
-            "location_rounded": [_round_coord(zones[0].get("latitude")), _round_coord(zones[0].get("longitude"))] if zones else None,
         }
         prompt = (
             "أنت مستشار زراعي لنظام ري ذكي. أجب بالعربية فقط وبصيغة JSON حسب المخطط. "

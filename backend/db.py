@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -261,6 +261,16 @@ ALTER TABLE zones ADD COLUMN center_lon REAL CHECK (center_lon IS NULL OR (cente
 """
 
 
+# Phase C2 stage 2: real coordinates of sensors and pumps on the land. Nullable like the 2D position: an item without
+# them is simply not placed on the real map. Display only: no pump, rule or decision reads them.
+MIGRATION_V8 = """
+ALTER TABLE sensors ADD COLUMN geo_lat REAL CHECK (geo_lat IS NULL OR (geo_lat >= -90 AND geo_lat <= 90));
+ALTER TABLE sensors ADD COLUMN geo_lon REAL CHECK (geo_lon IS NULL OR (geo_lon >= -180 AND geo_lon <= 180));
+ALTER TABLE pumps ADD COLUMN geo_lat REAL CHECK (geo_lat IS NULL OR (geo_lat >= -90 AND geo_lat <= 90));
+ALTER TABLE pumps ADD COLUMN geo_lon REAL CHECK (geo_lon IS NULL OR (geo_lon >= -180 AND geo_lon <= 180));
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -302,6 +312,9 @@ class Database:
                 version = 6
             if version == 6:
                 self._conn.executescript("BEGIN;" + MIGRATION_V7 + "PRAGMA user_version = 7; COMMIT;")
+                version = 7
+            if version == 7:
+                self._conn.executescript("BEGIN;" + MIGRATION_V8 + "PRAGMA user_version = 8; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

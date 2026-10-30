@@ -289,6 +289,7 @@ class MapSensor(BaseModel):
     online: bool
     x: float
     y: float
+    geo: BoundaryPoint | None = None  # real position, only when its zone has a boundary and the point is inside it
 
 
 class MapPump(BaseModel):
@@ -298,6 +299,7 @@ class MapPump(BaseModel):
     running: bool
     x: float
     y: float
+    geo: BoundaryPoint | None = None
 
 
 class MapEmergencyStop(BaseModel):
@@ -324,6 +326,11 @@ class MapZone(BaseModel):
     emergency_stop: MapEmergencyStop
     sensors: list[MapSensor]
     pumps: list[MapPump]
+    # The land boundary on the real map, when the zone has one (the 2D layout above is unaffected).
+    boundary: list[BoundaryPoint] | None = None
+    land_type: LandType | None = None
+    center_latitude: float | None = None
+    center_longitude: float | None = None
 
 
 class MapResponse(BaseModel):
@@ -913,3 +920,29 @@ class PlaceResult(BaseModel):
 class PlaceSearchResponse(BaseModel):
     results: list[PlaceResult]
     attribution: str = "© OpenStreetMap contributors"
+
+
+class GeoPositionItem(StrictModel):
+    latitude: float
+    longitude: float
+
+
+class SensorGeoItem(GeoPositionItem):
+    sensor_id: int = Field(ge=1)
+
+
+class PumpGeoItem(GeoPositionItem):
+    pump_id: int = Field(ge=1)
+
+
+class GeoLayoutBatch(StrictModel):
+    """Real positions of sensors and pumps, applied all together or not at all."""
+
+    sensors: list[SensorGeoItem] = Field(default_factory=list, max_length=200)
+    pumps: list[PumpGeoItem] = Field(default_factory=list, max_length=200)
+
+
+class GeoLayoutResult(BaseModel):
+    ok: bool = True
+    sensors: int
+    pumps: int

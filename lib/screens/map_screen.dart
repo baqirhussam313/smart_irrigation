@@ -11,6 +11,7 @@ import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/field_map_view.dart';
 import '../widgets/glow_card.dart';
+import '../widgets/real_map_view.dart';
 import 'add_zone_screen.dart';
 import 'zone_detail_screen.dart';
 
@@ -40,6 +41,49 @@ class MapScreen extends StatelessWidget {
         );
       }
     }
+  }
+
+  Future<void> _pickAerial(BuildContext context) async {
+    final provider = context.read<MapProvider>();
+    try {
+      final file = await (picker ?? ImagePicker()).pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 3000,
+        maxHeight: 3000,
+        imageQuality: 90,
+      );
+      if (file == null) return;
+      final problem = await provider.setAerialImage(await file.readAsBytes());
+      if (problem != null && context.mounted) AppSnackbar.error(context, problem);
+    } catch (_) {
+      if (context.mounted) {
+        AppSnackbar.error(
+          context,
+          const AppException(AppErrorType.permissionDenied, 'تعذر فتح المعرض. تحقق من الأذونات.'),
+        );
+      }
+    }
+  }
+
+  void _openAerial(BuildContext context) => showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: AppColors.card,
+        builder: (sheet) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: _AerialTools(
+            onPick: () async {
+              Navigator.of(sheet).pop();
+              await _pickAerial(context);
+            },
+          ),
+        ),
+      );
+
+  Future<void> _saveGeo(BuildContext context) async {
+    final result = await context.read<MapProvider>().saveGeo();
+    if (!context.mounted) return;
+    // A refusal (a point outside the land) keeps the edit mode open with the draft, and says why.
+    AppSnackbar.result(context, result, onSuccess: (_) => 'تم حفظ مواقع الحساسات والمضخات.');
   }
 
   Future<void> _save(BuildContext context) async {
@@ -77,19 +121,51 @@ class MapScreen extends StatelessWidget {
     final map = provider.map;
     final textTheme = Theme.of(context).textTheme;
     final editing = provider.editing;
+    final real = provider.view == MapView.real;
+    final anyEditing = provider.anyEditing;
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.card,
       onRefresh: provider.refresh,
       child: ListView(
         // A drag on the map must not scroll the page under the finger, so the page stays still while editing.
-        physics: editing ? const NeverScrollableScrollPhysics() : null,
+        physics: anyEditing ? const NeverScrollableScrollPhysics() : null,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           Row(
             children: [
               Expanded(child: Text('الخريطة', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800))),
-              if (editing) ...[
+              if (real) ...[
+                if (provider.geoEditing) ...[
+                  OutlinedButton(
+                    key: const ValueKey('geo-cancel'),
+                    onPressed: provider.geoSaving ? null : provider.cancelGeoEdit,
+                    child: const Text('إلغاء'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    key: const ValueKey('geo-save'),
+                    onPressed: provider.geoSaving ? null : () => _saveGeo(context),
+                    icon: provider.geoSaving
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.check_rounded),
+                    label: const Text('حفظ'),
+                  ),
+                ] else if (!provider.aerialEditing) ...[
+                  IconButton(
+                    key: const ValueKey('aerial-open'),
+                    tooltip: 'صورة جوية',
+                    onPressed: () => _openAerial(context),
+                    icon: const Icon(Icons.photo_library_outlined),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('geo-edit'),
+                    onPressed: provider.beginGeoEdit,
+                    icon: const Icon(Icons.edit_location_alt_rounded),
+                    label: const Text('تعديل المواقع'),
+                  ),
+                ],
+              ] else if (editing) ...[
                 OutlinedButton(
                   key: const ValueKey('map-cancel'),
                   onPressed: provider.saving ? null : provider.cancelEdit,
@@ -114,9 +190,15 @@ class MapScreen extends StatelessWidget {
             ],
           ),
           Text(
-            'مخطط الحديقة: كل مجموعة مستطيل بلون رطوبتها. اضغط على مجموعة لفتح تفاصيلها.',
+            real
+                ? 'الخريطة الحقيقية: حدود كل مجموعة بلون رطوبتها وحساساتها ومضخاتها في أماكنها. اضغط على اسم مجموعة لفتح تفاصيلها.'
+                : 'مخطط الحديقة: كل مجموعة مستطيل بلون رطوبتها. اضغط على مجموعة لفتح تفاصيلها.',
             style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
           ),
+          if (map != null && map.zones.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _ViewToggle(provider: provider),
+          ],
           const SizedBox(height: 12),
           if (map == null)
             _Loading(error: provider.error, loading: provider.loading)
@@ -125,8 +207,11 @@ class MapScreen extends StatelessWidget {
           else ...[
             _StatusBanners(map: map),
             if (provider.error != null) _ConnectionNote(error: provider.error!),
-            if (editing) _EditHint(onBackground: () => _openBackground(context)),
-            FieldMapView(onOpenZone: (id) => _open(context, id)),
+            if (editing && !real) _EditHint(onBackground: () => _openBackground(context)),
+            if (real)
+              RealMapView(onOpenZone: (id) => _open(context, id))
+            else
+              FieldMapView(onOpenZone: (id) => _open(context, id)),
             const SizedBox(height: 10),
             const _Legend(),
             if (map.zones.any((z) => z.layout == null))
@@ -316,6 +401,109 @@ class _EditHint extends StatelessWidget {
           ],
         ),
       );
+}
+
+/// Switch between the 2D plan and the real map. The real map needs at least one zone with a boundary; a switch is
+/// refused while an edit is open so no draft is lost.
+class _ViewToggle extends StatelessWidget {
+  const _ViewToggle({required this.provider});
+
+  final MapProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    final locked = provider.anyEditing;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SegmentedButton<MapView>(
+          key: const ValueKey('map-view-toggle'),
+          showSelectedIcon: false,
+          segments: [
+            const ButtonSegment(value: MapView.plan, label: Text('المخطط'), icon: Icon(Icons.grid_view_rounded)),
+            ButtonSegment(
+              value: MapView.real,
+              label: const Text('الخريطة الحقيقية'),
+              icon: const Icon(Icons.public_rounded),
+              enabled: provider.hasBoundaries,
+            ),
+          ],
+          selected: {provider.view},
+          onSelectionChanged: locked
+              ? null
+              : (picked) => picked.first == MapView.real ? provider.showReal() : provider.showPlan(),
+        ),
+        if (!provider.hasBoundaries)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'ارسم حدود أرض مجموعة (من تعديل المجموعة) لتظهر على الخريطة الحقيقية.',
+              key: const ValueKey('map-no-boundary-hint'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The user's own aerial photo (a drone shot, for example), pinned by its four corners on the real map. It stays
+/// on this device and is never sent to the server.
+class _AerialTools extends StatelessWidget {
+  const _AerialTools({required this.onPick});
+
+  final VoidCallback onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<MapProvider>();
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('صورة جوية للأرض (اختيارية)', style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Text(
+          'استخدم صورة تملكها أو التقطتها بنفسك (مثل صورة درون) ولا تنسخ لقطات من خرائط أخرى. '
+          '${provider.aerialIsTemporary ? 'تُحفظ الصورة على الجهاز فقط ولا تبقى بعد إغلاق المتصفح.' : 'تُحفظ الصورة على هذا الجهاز فقط ولا تُرسل إلى الخادم.'}',
+          key: const ValueKey('aerial-note'),
+          style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey('aerial-pick'),
+              onPressed: onPick,
+              icon: const Icon(Icons.image_rounded),
+              label: Text(provider.aerial == null ? 'اختيار صورة' : 'تغيير الصورة'),
+            ),
+            if (provider.aerial != null) ...[
+              OutlinedButton(
+                key: const ValueKey('aerial-edit'),
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  provider.beginAerialEdit();
+                },
+                child: const Text('إعادة التثبيت'),
+              ),
+              TextButton(
+                key: const ValueKey('aerial-clear'),
+                onPressed: () {
+                  provider.clearAerial();
+                  Navigator.of(context).pop();
+                },
+                child: const Text('إزالة'),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
 }
 
 /// The optional garden photo behind the map. It stays on this device and is never sent to the server.

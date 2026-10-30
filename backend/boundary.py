@@ -176,6 +176,70 @@ class Boundaries:
             self._audit.log(actor, "zone_boundary_clear", "ok", ip=ip, params={"zone_id": zone_id})
             return self._c.zone_view(self._c.store.get_zone(zone_id))
 
+    # ------------------------------------------------------------ real positions of sensors and pumps
+
+    def _geo_row(self, table: str, item_id: int) -> dict:
+        row = self._db.query_one(f"SELECT id, name, zone_id FROM {table} WHERE id = ?", (item_id,))  # noqa: S608
+        if row is None:
+            sensor = table == "sensors"
+            raise ApiError(
+                404, "sensor_not_found" if sensor else "pump_not_found", "الحساس غير موجود." if sensor else "المضخة غير موجودة."
+            )
+        if row["zone_id"] is None:
+            raise ApiError(409, "not_in_zone", "ضع العنصر في مجموعة أولاً ثم حدّد موقعه على الخريطة.")
+        return row
+
+    def set_geo_layout(self, sensors: list, pumps: list, actor: str, ip: str) -> dict:
+        """All or nothing: every point must be inside the boundary of the item's own zone (its edge counts)."""
+        for label, items, key in (("حساس", sensors, "sensor_id"), ("مضخة", pumps, "pump_id")):
+            ids = [getattr(i, key) for i in items]
+            if len(set(ids)) != len(ids):
+                raise ApiError(422, "duplicate_ids", f"{label} مكرر في الدفعة.")
+        with self._c.lock, self._db.transaction():
+            checked: list[tuple[str, int, float, float]] = []
+            for table, items, key in (("sensors", sensors, "sensor_id"), ("pumps", pumps, "pump_id")):
+                for item in items:
+                    row = self._geo_row(table, getattr(item, key))
+                    ring = stored_points(self._c.store.get_zone(row["zone_id"]) or {})
+                    if ring is None:
+                        raise ApiError(409, "zone_without_boundary", "ارسم حدود المجموعة أولاً ثم ضع عناصرها على الخريطة الحقيقية.")
+                    point = LatLon(float(item.latitude), float(item.longitude))
+                    if not (-90 <= point.lat <= 90 and -180 <= point.lon <= 180) or not geo.contains(ring, point):
+                        raise ApiError(
+                            422, "position_outside_boundary", f"موقع «{row['name']}» خارج حدود أرض مجموعته. ضعه داخل الحدود."
+                        )
+                    checked.append((table, row["id"], point.lat, point.lon))
+            for table, item_id, lat, lon in checked:  # writes start only after every point passed
+                self._db.execute(f"UPDATE {table} SET geo_lat = ?, geo_lon = ? WHERE id = ?", (lat, lon, item_id))  # noqa: S608
+            self._audit.log(actor, "map_geo_layout", "ok", ip=ip, params={"sensors": len(sensors), "pumps": len(pumps)})
+        return {"ok": True, "sensors": len(sensors), "pumps": len(pumps)}
+
+    def decorate_map(self, field_map: dict) -> dict:
+        """Adds the real-map data to a built 2D map: boundaries, and the real position of items still inside them."""
+        zones = {z["id"]: z for z in self._c.store.list_zones()}
+        sensors = {s["id"]: s for s in self._db.query("SELECT id, geo_lat, geo_lon FROM sensors")}
+        pumps = {p["id"]: p for p in self._db.query("SELECT id, geo_lat, geo_lon FROM pumps")}
+        for item in field_map["zones"]:
+            zone = zones.get(item["zone_id"])
+            ring = stored_points(zone) if zone else None
+            if ring is None:
+                item.update(boundary=None, land_type=None, center_latitude=None, center_longitude=None)
+            else:
+                item.update(
+                    boundary=[{"latitude": p.lat, "longitude": p.lon} for p in ring], land_type=zone["land_type"],
+                    center_latitude=zone["center_lat"], center_longitude=zone["center_lon"],
+                )
+            for group, rows in (("sensors", sensors), ("pumps", pumps)):
+                id_key = "sensor_id" if group == "sensors" else "pump_id"
+                for entry in item[group]:
+                    row = rows.get(entry[id_key])
+                    entry["geo"] = None
+                    if ring is not None and row and row["geo_lat"] is not None and row["geo_lon"] is not None:
+                        point = LatLon(row["geo_lat"], row["geo_lon"])
+                        if geo.contains(ring, point):
+                            entry["geo"] = {"latitude": point.lat, "longitude": point.lon}
+        return field_map
+
     # ------------------------------------------------------------ place search
 
     def search_places(self, query: str) -> dict:

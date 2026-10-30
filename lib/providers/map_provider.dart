@@ -1,26 +1,36 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect, Size;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show decodeImageFromList;
 
 import '../app/env_config.dart';
+import '../core/aerial.dart';
 import '../core/app_exception.dart';
+import '../core/geo.dart';
 import '../core/map_geometry.dart';
 import '../core/result.dart';
 import '../models/field_map.dart';
+import '../services/aerial_store.dart';
 import '../services/map_background_store.dart';
 import '../services/service_locator.dart';
 
-/// State of the 2D field map: the live map, the edit-mode draft and the optional background photo.
-/// The layout is display-only: nothing here sends a pump command.
+/// Which drawing of the garden is on screen: the 2D plan (fractions) or the real map (coordinates).
+enum MapView { plan, real }
+
+/// State of the field map: the live map, the edit-mode drafts and the optional photos. Both views are display-only:
+/// nothing here sends a pump command.
 class MapProvider extends ChangeNotifier {
-  MapProvider(this._locator, {MapBackgroundStore? backgroundStore})
-      : _store = backgroundStore ?? createMapBackgroundStore() {
+  MapProvider(this._locator, {MapBackgroundStore? backgroundStore, AerialStore? aerialStore})
+      : _store = backgroundStore ?? createMapBackgroundStore(),
+        _aerialStore = aerialStore ?? createAerialStore() {
     _locator.addListener(_onApiChanged);
   }
 
   final ServiceLocator _locator;
   MapBackgroundStore _store;
+  AerialStore _aerialStore;
 
   FieldMap? _map;
   AppException? _error;
@@ -61,6 +71,12 @@ class MapProvider extends ChangeNotifier {
     _error = null;
     _discardDraft();
     _editing = false;
+    _geoEditing = false;
+    _geoSensorDraft.clear();
+    _geoPumpDraft.clear();
+    _aerialEditing = false;
+    _manualView = null;
+    _realFailed = false;
     _notify();
   }
 
@@ -232,6 +248,260 @@ class MapProvider extends ChangeNotifier {
     _background = null;
     try {
       await _store.clear();
+    } catch (_) {}
+    _notify();
+  }
+
+  // ---------------------------------------------------------------- which view: the 2D plan or the real map
+
+  MapView? _manualView;
+  bool _realFailed = false;
+
+  /// At least one zone has a boundary, so it can be drawn on the real map.
+  bool get hasBoundaries => _map?.zones.any((z) => z.hasBoundary) ?? false;
+
+  /// A zone with a boundary is drawn on the real map while it can load; everything else is the 2D plan. The user's
+  /// own choice wins over the automatic one.
+  MapView get view {
+    if (!hasBoundaries) return MapView.plan;
+    return _manualView ?? (_realFailed ? MapView.plan : MapView.real);
+  }
+
+  /// A view switch is refused while a draft is open, so no edit is lost.
+  bool get anyEditing => _editing || _geoEditing || _aerialEditing;
+
+  void showPlan() {
+    if (anyEditing) return;
+    _manualView = MapView.plan;
+    _notify();
+  }
+
+  void showReal() {
+    if (anyEditing || !hasBoundaries) return;
+    _manualView = MapView.real;
+    _realFailed = false;
+    _notify();
+  }
+
+  /// No tile ever loaded: back to the plan until the user asks for the real map again. False when nothing changed
+  /// (an edit is open, so the screen warns instead and keeps the work).
+  bool realMapFailed() {
+    if (view != MapView.real || anyEditing) return false;
+    _realFailed = true;
+    _manualView = MapView.plan;
+    _notify();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- real positions of sensors and pumps
+
+  bool _geoEditing = false;
+  bool _geoSaving = false;
+  final Map<int, GeoPoint> _geoSensorDraft = {};
+  final Map<int, GeoPoint> _geoPumpDraft = {};
+
+  bool get geoEditing => _geoEditing;
+  bool get geoSaving => _geoSaving;
+  bool get hasGeoChanges => _geoSensorDraft.isNotEmpty || _geoPumpDraft.isNotEmpty;
+
+  GeoPoint? sensorGeo(MapSensorItem sensor) => _geoSensorDraft[sensor.id] ?? sensor.geo;
+  GeoPoint? pumpGeo(MapPumpItem pump) => _geoPumpDraft[pump.id] ?? pump.geo;
+
+  void beginGeoEdit() {
+    if (anyEditing || view != MapView.real) return;
+    _geoEditing = true;
+    _notify();
+  }
+
+  void cancelGeoEdit() {
+    _geoSensorDraft.clear();
+    _geoPumpDraft.clear();
+    _geoEditing = false;
+    _notify();
+  }
+
+  String? _checkInside(MapZoneItem zone, GeoPoint point) {
+    if (!_geoEditing) return 'وضع تعديل المواقع غير مفعّل.';
+    if (!zone.hasBoundary || !Geo.contains(zone.boundary!, point)) {
+      return 'الموقع خارج حدود أرض المجموعة. ضعه داخل الحدود.';
+    }
+    return null;
+  }
+
+  /// Puts a sensor at [point] in the draft. Returns the Arabic reason when the point is outside the zone's land.
+  String? placeSensor(MapZoneItem zone, MapSensorItem sensor, GeoPoint point) {
+    final problem = _checkInside(zone, point);
+    if (problem == null) {
+      _geoSensorDraft[sensor.id] = point;
+      _notify();
+    }
+    return problem;
+  }
+
+  String? placePump(MapZoneItem zone, MapPumpItem pump, GeoPoint point) {
+    final problem = _checkInside(zone, point);
+    if (problem == null) {
+      _geoPumpDraft[pump.id] = point;
+      _notify();
+    }
+    return problem;
+  }
+
+  /// Saves the draft in one request. A refusal keeps the edit mode open with the draft.
+  Future<Result<bool>> saveGeo() async {
+    if (!_geoEditing) return const Result.success(true);
+    if (!hasGeoChanges) {
+      cancelGeoEdit();
+      return const Result.success(true);
+    }
+    _geoSaving = true;
+    _notify();
+    final result = await _locator.api.saveGeoLayout(
+      GeoLayoutEdit(sensors: Map.of(_geoSensorDraft), pumps: Map.of(_geoPumpDraft)),
+    );
+    _geoSaving = false;
+    if (result.isSuccess) {
+      _geoSensorDraft.clear();
+      _geoPumpDraft.clear();
+      _geoEditing = false;
+    }
+    _notify();
+    if (result.isSuccess) await refresh(silent: true);
+    return result;
+  }
+
+  // ---------------------------------------------------------------- the user's own aerial photo (this device only)
+
+  AerialImage? _aerial;
+  AerialImage? _aerialBefore;
+  bool _aerialLoaded = false;
+  bool _aerialEditing = false;
+
+  AerialImage? get aerial => _aerial;
+  bool get aerialEditing => _aerialEditing;
+
+  /// False when the photo lives in memory only (the web): the screen then says it will not survive a restart.
+  bool get aerialIsTemporary => !_aerialStore.persistent;
+
+  Future<void> loadAerial() async {
+    if (_aerialLoaded) return;
+    _aerialLoaded = true;
+    try {
+      _aerial = await _aerialStore.load();
+    } catch (_) {
+      _aerialStore = MemoryAerialStore(); // the app folder is not reachable: keep it for this session
+    }
+    _notify();
+  }
+
+  /// A new photo, placed over the zones' land with its true proportions, ready to be pinned. Nothing is kept until
+  /// [saveAerial]; [cancelAerialEdit] brings back the photo that was there before.
+  Future<AppException?> setAerialImage(Uint8List bytes) async {
+    int width, height;
+    try {
+      final image = await decodeImageFromList(bytes);
+      width = image.width;
+      height = image.height;
+      image.dispose();
+    } catch (_) {
+      return const AppException(AppErrorType.validation, 'تعذّر قراءة الصورة. اختر صورة JPG أو PNG سليمة.');
+    }
+    if (width < 1 || height < 1) {
+      return const AppException(AppErrorType.validation, 'تعذّر قراءة الصورة. اختر صورة JPG أو PNG سليمة.');
+    }
+    final ring = [for (final z in _map?.zones ?? const <MapZoneItem>[]) ...?z.boundary];
+    final centre = ring.isEmpty
+        ? const GeoPoint(33.3152, 44.3661)
+        : GeoPoint(
+            (ring.map((p) => p.latitude).reduce(math.min) + ring.map((p) => p.latitude).reduce(math.max)) / 2,
+            (ring.map((p) => p.longitude).reduce(math.min) + ring.map((p) => p.longitude).reduce(math.max)) / 2,
+          );
+    var span = 100.0;
+    if (ring.isNotEmpty) {
+      final plane = Geo.planeAround(centre);
+      final xy = [for (final p in ring) plane.toXy(p)];
+      final w = xy.map((p) => p.$1).reduce(math.max) - xy.map((p) => p.$1).reduce(math.min);
+      final h = xy.map((p) => p.$2).reduce(math.max) - xy.map((p) => p.$2).reduce(math.min);
+      span = math.max(w, h).clamp(30.0, 2000.0); // as wide as the land, so every corner starts inside the view
+    }
+    final long = span, short = span * math.min(width, height) / math.max(width, height);
+    final placement = AerialPlacement.fromCenter(
+      center: centre,
+      widthM: width >= height ? long : short,
+      heightM: width >= height ? short : long,
+    );
+    _aerialBefore = _aerial;
+    _aerial = AerialImage(bytes: bytes, placement: placement);
+    _aerialEditing = true;
+    _notify();
+    return null;
+  }
+
+  void beginAerialEdit() {
+    if (_aerial == null || anyEditing) return;
+    _aerialBefore = _aerial;
+    _aerialEditing = true;
+    _notify();
+  }
+
+  /// Drags corner [index] (0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left). Returns the Arabic reason when the
+  /// result would be unusable (mirrored, too small or too large); the photo then stays where it was.
+  String? moveAerialCorner(int index, GeoPoint to) => _changeAerial((p) => p.withCorner(index, to));
+
+  String? moveAerialCenter(GeoPoint to) => _changeAerial((p) => p.withCenter(to));
+
+  String? rotateAerial(double degrees) => _changeAerial((p) => p.rotatedBy(degrees));
+
+  String? _changeAerial(AerialPlacement Function(AerialPlacement) change) {
+    final current = _aerial;
+    if (!_aerialEditing || current == null) return 'وضع تثبيت الصورة غير مفعّل.';
+    final next = change(current.placement);
+    try {
+      next.validate();
+    } on GeoError catch (e) {
+      return e.messageAr;
+    }
+    _aerial = current.copyWith(placement: next);
+    _notify();
+    return null;
+  }
+
+  void setAerialOpacity(double value) {
+    final current = _aerial;
+    if (current == null) return;
+    _aerial = current.copyWith(opacity: value.clamp(0.1, 1.0));
+    _notify();
+  }
+
+  Future<void> saveAerial() async {
+    final current = _aerial;
+    if (!_aerialEditing || current == null) return;
+    try {
+      await _aerialStore.save(current);
+    } catch (_) {
+      // The photo still shows for this session; it just cannot be kept on this device.
+      _aerialStore = MemoryAerialStore();
+      await _aerialStore.save(current);
+    }
+    _aerialEditing = false;
+    _aerialBefore = null;
+    _notify();
+  }
+
+  void cancelAerialEdit() {
+    if (!_aerialEditing) return;
+    _aerial = _aerialBefore;
+    _aerialBefore = null;
+    _aerialEditing = false;
+    _notify();
+  }
+
+  Future<void> clearAerial() async {
+    _aerial = null;
+    _aerialBefore = null;
+    _aerialEditing = false;
+    try {
+      await _aerialStore.clear();
     } catch (_) {}
     _notify();
   }

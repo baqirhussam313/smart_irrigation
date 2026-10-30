@@ -254,6 +254,12 @@ class Geo {
     return probes(ra).any((p) => _state(rb, p) == 'inside') || probes(rb).any((p) => _state(ra, p) == 'inside');
   }
 
+  /// True when [p] is inside the polygon or exactly on its edge (same rule as the server).
+  static bool contains(List<GeoPoint> polygon, GeoPoint p) {
+    final plane = _planeFor([...polygon, p]);
+    return _state([for (final q in polygon) plane.toXy(q)], plane.toXy(p)) != 'outside';
+  }
+
   /// Great-circle distance in kilometres.
   static double distanceKm(GeoPoint a, GeoPoint b) {
     final p1 = _rad(a.latitude), p2 = _rad(b.latitude);

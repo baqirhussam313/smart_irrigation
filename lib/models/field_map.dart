@@ -1,6 +1,8 @@
 import 'dart:ui';
 
+import '../core/geo.dart';
 import '../core/json.dart';
+import 'boundary.dart';
 
 /// Colour class of a zone on the map. Display only: it never feeds an irrigation decision.
 enum MoistureState {
@@ -56,7 +58,8 @@ class MapAlertInfo {
 
 /// A sensor or pump drawn inside its zone. [x] and [y] are fractions (0..1) of the zone's rectangle.
 class MapSensorItem {
-  const MapSensorItem({required this.id, required this.name, required this.online, required this.x, required this.y});
+  const MapSensorItem(
+      {required this.id, required this.name, required this.online, required this.x, required this.y, this.geo});
 
   final int id;
   final String name;
@@ -64,13 +67,23 @@ class MapSensorItem {
   final double x;
   final double y;
 
+  /// Real position on the land, or null when it was never placed (or is no longer inside its zone's boundary).
+  final GeoPoint? geo;
+
   factory MapSensorItem.fromJson(Map<String, dynamic> json) => MapSensorItem(
         id: asInt(json['sensor_id']),
         name: asString(json['name']),
         online: asBool(json['online'], true),
         x: asDouble(json['x'], 0.5),
         y: asDouble(json['y'], 0.5),
+        geo: _geoOf(json['geo']),
       );
+}
+
+GeoPoint? _geoOf(Object? value) {
+  if (value is! Map<String, dynamic>) return null;
+  if (value['latitude'] is! num || value['longitude'] is! num) return null;
+  return GeoPoint(asDouble(value['latitude']), asDouble(value['longitude']));
 }
 
 class MapPumpItem {
@@ -81,6 +94,7 @@ class MapPumpItem {
     required this.running,
     required this.x,
     required this.y,
+    this.geo,
   });
 
   final int id;
@@ -90,6 +104,9 @@ class MapPumpItem {
   final double x;
   final double y;
 
+  /// Real position on the land, or null (see [MapSensorItem.geo]).
+  final GeoPoint? geo;
+
   factory MapPumpItem.fromJson(Map<String, dynamic> json) => MapPumpItem(
         id: asInt(json['pump_id']),
         name: asString(json['name']),
@@ -97,6 +114,7 @@ class MapPumpItem {
         running: asBool(json['running']),
         x: asDouble(json['x'], 0.5),
         y: asDouble(json['y'], 0.5),
+        geo: _geoOf(json['geo']),
       );
 }
 
@@ -114,6 +132,9 @@ class MapZoneItem {
     this.plantNameAr,
     this.moisture,
     this.activeAlerts = 0,
+    this.boundary,
+    this.landType,
+    this.center,
   });
 
   final int zoneId;
@@ -132,6 +153,13 @@ class MapZoneItem {
   final EmergencyStop emergencyStop;
   final List<MapSensorItem> sensors;
   final List<MapPumpItem> pumps;
+
+  /// The land boundary on the real map, or null when the zone has none (it is then shown on the 2D plan only).
+  final List<GeoPoint>? boundary;
+  final LandType? landType;
+  final GeoPoint? center;
+
+  bool get hasBoundary => boundary != null && boundary!.length >= 3;
 
   bool get hasRunningPump => pumps.any((p) => p.running);
   bool get hasOfflineSensor => sensors.any((s) => !s.online);
@@ -160,6 +188,13 @@ class MapZoneItem {
       emergencyStop: EmergencyStop.fromJson(asMap(json['emergency_stop'])),
       sensors: asList(json['sensors']).whereType<Map<String, dynamic>>().map(MapSensorItem.fromJson).toList(),
       pumps: asList(json['pumps']).whereType<Map<String, dynamic>>().map(MapPumpItem.fromJson).toList(),
+      boundary: json['boundary'] is List && (json['boundary'] as List).length >= 3
+          ? [for (final p in asList(json['boundary'])) ?_geoOf(p)]
+          : null,
+      landType: LandType.fromApi(json['land_type']),
+      center: json['center_latitude'] is num && json['center_longitude'] is num
+          ? GeoPoint(asDouble(json['center_latitude']), asDouble(json['center_longitude']))
+          : null,
     );
   }
 }
@@ -223,6 +258,27 @@ class MapLayoutEdit {
         ],
         'pumps': [
           for (final e in pumps.entries) {'pump_id': e.key, 'x': _r(e.value.dx), 'y': _r(e.value.dy)},
+        ],
+      };
+}
+
+/// What the real-map edit mode saves in one `PUT /api/map/geo-layout`, applied all together or not at all.
+class GeoLayoutEdit {
+  const GeoLayoutEdit({this.sensors = const {}, this.pumps = const {}});
+
+  final Map<int, GeoPoint> sensors;
+  final Map<int, GeoPoint> pumps;
+
+  bool get isEmpty => sensors.isEmpty && pumps.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'sensors': [
+          for (final e in sensors.entries)
+            {'sensor_id': e.key, 'latitude': e.value.latitude, 'longitude': e.value.longitude},
+        ],
+        'pumps': [
+          for (final e in pumps.entries)
+            {'pump_id': e.key, 'latitude': e.value.latitude, 'longitude': e.value.longitude},
         ],
       };
 }

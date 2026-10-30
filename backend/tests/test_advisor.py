@@ -179,7 +179,26 @@ def test_prompt_sends_minimal_data_only(make_ai_client):
     assert "نعناع" in prompt
     for secret in (SECRET_KEY, "test-api-key", "test-device-token", "33.31523", "44.36612"):
         assert secret not in prompt
-    assert "33.3" in prompt and "44.4" in prompt
+    assert "33.3" not in prompt and "44.4" not in prompt  # not even rounded: Gemini never receives coordinates
+
+
+def test_no_prompt_ever_carries_a_coordinate_not_even_a_rounded_one(make_ai_client):
+    fake = FakeGemini()
+    c = make_ai_client(fake, latitude=33.3152, longitude=44.3661)
+    plant = new_plant(c)
+    c.patch("/api/zones/1", json={"latitude": 36.2371, "longitude": 43.9512, "location_name": "الموصل"}, headers=ADMIN)
+    c.post("/api/settings/location", json={"latitude": 30.5085, "longitude": 47.7835}, headers=ADMIN)
+    assert generate(c, plant["id"]).status_code == 200
+    c.post("/api/plants/suggest", json={"name_ar": "ورد"}, headers=ADMIN)
+    c.get("/api/zones/1/ai-explanation", headers=ADMIN)
+    c.get("/api/summary/ai-text", headers=ADMIN)
+    assert len(fake.calls) >= 3
+    for call in fake.calls:
+        prompt = call["prompt"]
+        for token in ("36.2", "43.9", "33.3", "44.3", "44.4", "30.5", "47.7", "47.8", "الموصل"):
+            assert token not in prompt, token
+        for key in ("latitude", "longitude", "location", "lat", "lon", "coordinates"):
+            assert f'"{key}"' not in prompt.lower(), key
 
 
 def test_approve_writes_override_and_audit(make_ai_client):
