@@ -510,6 +510,138 @@ def test_emergency_stop_still_stops_the_pump_and_keeps_its_reason(client):
     assert pump["running"] is False and pump["last_stop_reason"] == "emergency_stop"
 
 
+# ------------------------------------------------------------------ emergency stop in AI auto mode
+
+
+def dry(client, *made) -> None:
+    """A fresh, very dry reading from each zone's device, so the AI wants to irrigate."""
+    for m in made:
+        assert client.post(
+            "/api/device/readings", json={"moisture": 10, "nitrogen": 40, "phosphorus": 25, "potassium": 35},
+            headers={"X-Device-Token": m["device"]["token"]},
+        ).status_code == 200
+
+
+def go_auto(client, *made) -> list[int]:
+    """Two dry zones in AI auto mode with their pumps running."""
+    dry(client, *made)
+    ids = []
+    for m in made:
+        zid = m["zone"]["zone_id"]
+        assert client.post("/api/mode", json={"auto": True, "zone_id": zid}, headers=ADMIN).status_code == 200
+        pump = client.get(f"/api/zones/{zid}/status", headers=ADMIN).json()["pump_list"][0]
+        assert pump["running"] is True, "the AI should have started irrigation"
+        ids.append(zid)
+    return ids
+
+
+def zone_state(client, zid: int) -> dict:
+    status = client.get(f"/api/zones/{zid}/status", headers=ADMIN).json()
+    return {"auto": status["auto_mode"], "pump": status["pump_list"][0], "ai": status["ai_decision"]["code"]}
+
+
+def let_time_pass(client, clock, seconds: int, *made) -> None:
+    """Moves the clock in steps (keeping the devices online and the soil dry) and lets the server tick."""
+    for _ in range(seconds // 60):
+        clock.advance(60)
+        dry(client, *made)
+        client.get("/api/status", headers=ADMIN)
+
+
+def test_zone_emergency_stop_in_auto_mode_stops_disables_auto_and_nothing_restarts(client, clock, tmp_path):
+    ma, mb = make_zone(client, "تلقائي أ"), make_zone(client, "تلقائي ب")
+    a, b = go_auto(client, ma, mb)
+    response = client.post("/api/pump/stop-all", json={"zone_id": a}, headers=ADMIN)
+    assert response.status_code == 200
+    assert "تعطيل الري التلقائي" in response.json()["message_ar"]
+    stopped = zone_state(client, a)
+    assert stopped["pump"]["running"] is False and stopped["pump"]["last_stop_reason"] == "emergency_stop"
+    assert stopped["auto"] is False and stopped["ai"] == "emergency_stop"
+    other = zone_state(client, b)
+    assert other["auto"] is True and other["pump"]["running"] is True  # a zone stop touches only that zone
+    # Well past the 5 minute cooldown the AI must not bring the pump back (before this fix it did, at +300 s).
+    let_time_pass(client, clock, 600, ma, mb)
+    after = zone_state(client, a)
+    assert after["pump"]["running"] is False and after["auto"] is False
+    # Only an explicit action turns auto mode on again.
+    assert client.post("/api/mode", json={"auto": True, "zone_id": a}, headers=ADMIN).json()["ok"] is True
+    assert zone_state(client, a)["auto"] is True
+    client.app.state.audit.close()
+    text = (tmp_path / "logs" / "control.log").read_text(encoding="utf-8")
+    assert "emergency_stop" in text and "auto_disabled" in text
+
+
+def test_global_emergency_stop_in_auto_mode_disables_auto_everywhere(client, clock):
+    ma, mb = make_zone(client, "كل أ"), make_zone(client, "كل ب")
+    a, b = go_auto(client, ma, mb)
+    assert client.post("/api/pump/stop-all", headers=ADMIN).status_code == 200
+    for zid in (a, b):
+        state = zone_state(client, zid)
+        assert state["auto"] is False and state["pump"]["running"] is False and state["ai"] == "emergency_stop"
+    let_time_pass(client, clock, 600, ma, mb)
+    for zid in (a, b):
+        assert zone_state(client, zid)["pump"]["running"] is False
+
+
+def test_the_map_shows_the_red_state_for_both_kinds_of_stop_in_auto_mode(client, clock):
+    ma, mb = make_zone(client, "خريطة أ"), make_zone(client, "خريطة ب")
+    a, b = go_auto(client, ma, mb)
+    client.post("/api/pump/stop-all", json={"zone_id": a}, headers=ADMIN)
+    body = get_map(client)
+    assert zone_of(client, a)["emergency_stop"]["active"] is True
+    assert zone_of(client, b)["emergency_stop"]["active"] is False
+    assert body["emergency_stop"]["active"] is False
+    let_time_pass(client, clock, 600, ma, mb)
+    assert zone_of(client, a)["emergency_stop"]["active"] is True  # still shown: nothing restarted it
+    client.post("/api/pump/stop-all", headers=ADMIN)
+    body = get_map(client)
+    assert body["emergency_stop"]["active"] is True
+    assert all(z["emergency_stop"]["active"] for z in body["zones"] if z["pumps"])
+    let_time_pass(client, clock, 600, ma, mb)
+    assert get_map(client)["emergency_stop"]["active"] is True
+
+
+def test_emergency_stop_changes_no_pump_limit(client, clock):
+    ma = make_zone(client, "حدود")
+    (a,) = go_auto(client, ma)
+    before = zone_state(client, a)["pump"]
+    client.post("/api/pump/stop-all", json={"zone_id": a}, headers=ADMIN)
+    after = zone_state(client, a)["pump"]
+    for limit in ("max_run_seconds", "cooldown_seconds", "daily_cap_liters", "flow_liters_per_minute"):
+        assert after[limit] == before[limit], limit
+    assert after["cooldown_remaining_seconds"] == after["cooldown_seconds"]  # the mandatory cooldown still applies
+    manual = api(client, "post", "/api/pump", {"pump": "water", "on": True, "zone_id": a})
+    assert manual.status_code == 409 and manual.json()["error"]["code"] == "cooldown_active"
+
+
+def test_emergency_stop_in_manual_mode_is_unchanged(client, tmp_path):
+    made = make_zone(client, "يدوي")
+    zid = made["zone"]["zone_id"]
+    assert start(client, zid).status_code == 200
+    response = client.post("/api/pump/stop-all", json={"zone_id": zid}, headers=ADMIN)
+    assert response.status_code == 200 and "تعطيل" not in response.json()["message_ar"]
+    state = zone_state(client, zid)
+    assert state["auto"] is False and state["pump"]["running"] is False and state["ai"] != "emergency_stop"
+
+
+def test_a_failure_to_disable_auto_never_fails_or_undoes_the_stop(client, monkeypatch):
+    ma = make_zone(client, "فشل التعطيل")
+    (a,) = go_auto(client, ma)
+    controller = client.app.state.controller
+
+    def broken(zone_id, **fields):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(controller.store, "update_zone", broken)
+    response = client.post("/api/pump/stop-all", json={"zone_id": a}, headers=ADMIN)
+    assert response.status_code == 200, response.text
+    monkeypatch.undo()
+    pump = zone_state(client, a)["pump"]
+    assert pump["running"] is False and pump["last_stop_reason"] == "emergency_stop"
+    row = client.app.state.db.query_one("SELECT running FROM pumps WHERE id = ?", (pump["pump_id"],))
+    assert row["running"] == 0  # the stop was committed
+
+
 # ------------------------------------------------------------------ the layout never touches irrigation
 
 

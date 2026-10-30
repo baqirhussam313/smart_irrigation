@@ -1081,9 +1081,18 @@ class MockApiService implements IrrigationApi {
     } else {
       zone.emergencyAt = now;
     }
-    final message = zoneId == null
+    // The AI must not restart what was just stopped: auto mode goes off for the zones the stop covered, and
+    // comes back only when the user turns it on again.
+    final covered = zoneId == null ? _zones.values.toList() : [zone];
+    final wasAuto = covered.where((z) => z.auto).toList();
+    for (final z in wasAuto) {
+      z.auto = false;
+      _setAi(z, 'emergency_stop', 'تم إيقاف الطوارئ وتعطيل الري التلقائي لهذه المجموعة. فعّله من جديد عندما تريد.', now);
+    }
+    var message = zoneId == null
         ? 'تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).'
         : 'تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).';
+    if (wasAuto.isNotEmpty) message += ' وتم تعطيل الري التلقائي، فعّله من جديد عندما تريد.';
     return _respond(() => _command(zone, message));
   }
 

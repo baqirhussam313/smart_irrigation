@@ -28,6 +28,7 @@ import 'package:smart_irrigation/services/settings_store.dart';
 import 'package:smart_irrigation/widgets/field_map_view.dart';
 
 late MockApiService _mock;
+void Function(Duration) _advanceClock = (_) {};
 
 void expectRect(Rect actual, Rect expected) {
   expect(actual.left, closeTo(expected.left, 1e-9));
@@ -261,6 +262,67 @@ void main() {
     });
   });
 
+  group('emergency stop while the zone is in AI auto mode', () {
+    /// Runs the simulation until the AI starts the main zone's water pump on its own.
+    Future<(MockApiService, DateTime Function())> irrigating() async {
+      var now = DateTime(2026, 7, 1, 5);
+      final api = MockApiService(latency: Duration.zero, clock: () => now);
+      await api.setAutoMode(true);
+      var steps = 0;
+      Future<bool> running() async => (await api.getStatus()).valueOrNull!.water.running;
+      while (!await running() && steps++ < 400) {
+        now = now.add(const Duration(seconds: 20));
+      }
+      expect(await running(), isTrue, reason: 'the AI should have started irrigation');
+      _advanceClock = (d) => now = now.add(d);
+      return (api, () => now);
+    }
+
+    test('a global stop switches auto mode off and nothing restarts after the cooldown', () async {
+      final (api, _) = await irrigating();
+      final stop = await api.stopAllPumps();
+      expect(stop.isSuccess, isTrue);
+      expect(stop.valueOrNull!.message, contains('تعطيل الري التلقائي'));
+      expect(stop.valueOrNull!.status.autoMode, isFalse);
+      expect(stop.valueOrNull!.status.aiDecision.code, 'emergency_stop');
+      for (var i = 0; i < 40; i++) {
+        // 20 minutes: well past the 5 minute cooldown, when the AI used to bring the pump back
+        _advanceClock(const Duration(seconds: 30));
+        final status = (await api.getStatus()).valueOrNull!;
+        expect(status.water.running, isFalse);
+        expect(status.autoMode, isFalse);
+      }
+      final map = (await api.getFieldMap()).valueOrNull!;
+      expect(map.emergencyStop.active, isTrue);
+      expect(map.zones.single.emergencyStop.active, isTrue);
+      // Only an explicit action turns it on again.
+      expect((await api.setAutoMode(true)).valueOrNull!.status.autoMode, isTrue);
+    });
+
+    test('a zone stop switches off that zone only', () async {
+      final (api, _) = await irrigating();
+      final other = (await api.createZone(name: 'ثانية', areaM2: 5, irrigationType: IrrigationType.drip)).valueOrNull!;
+      await api.setAutoMode(true, zoneId: other.id);
+      final mainId = (await api.getFieldMap()).valueOrNull!.zones.first.zoneId;
+      final stop = await api.stopAllPumps(zoneId: mainId);
+      expect(stop.valueOrNull!.status.autoMode, isFalse);
+      final zones = (await api.getOverview()).valueOrNull!.zones;
+      expect(zones.firstWhere((z) => z.zone.id == mainId).status.autoMode, isFalse);
+      expect(zones.firstWhere((z) => z.zone.id == other.id).status.autoMode, isTrue);
+      final map = (await api.getFieldMap()).valueOrNull!;
+      expect(map.emergencyStop.active, isFalse); // not the global button
+      expect(map.zoneById(mainId)!.emergencyStop.active, isTrue);
+    });
+
+    test('the mandatory cooldown after the stop is unchanged', () async {
+      final (api, _) = await irrigating();
+      final stop = await api.stopAllPumps();
+      final pump = stop.valueOrNull!.status.water;
+      expect(pump.cooldownRemainingSeconds, greaterThan(0));
+      expect((await api.setPump(PumpType.water, true)).errorOrNull?.code, anyOf('cooldown_active', 'auto_mode_active'));
+    });
+  });
+
   group('map provider', () {
     Future<(MapProvider, MockApiService)> ready({int extraZones = 1}) async {
       final locator = _locator();
@@ -405,6 +467,23 @@ void main() {
       expect(find.byKey(const ValueKey('map-emergency-all')), findsNothing); // the global button was not pressed
       expect(find.textContaining('تنبيه حرج في'), findsOneWidget);
       expect(find.textContaining('إيقاف طوارئ فعّال في مجموعة واحدة'), findsOneWidget);
+    });
+
+    testWidgets('both kinds of emergency stop show the red banner for zones in auto mode', (tester) async {
+      await _boot(tester);
+      final zoneId = (await _mock.getZones()).valueOrNull!.first.id;
+      await _mock.setAutoMode(true, zoneId: zoneId);
+      await _mock.stopAllPumps(zoneId: zoneId);
+      await _openMap(tester);
+      await tester.pump(const Duration(seconds: 6));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('map-emergency-zones')), findsOneWidget);
+      expect(find.byKey(const ValueKey('map-emergency-all')), findsNothing);
+      await _mock.setAutoMode(true, zoneId: zoneId);
+      await _mock.stopAllPumps();
+      await tester.pump(const Duration(seconds: 6));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('map-emergency-all')), findsOneWidget);
     });
 
     testWidgets('edit mode: drag a zone, save, and the new place is kept; cancel drops it', (tester) async {

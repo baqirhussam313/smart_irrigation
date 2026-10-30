@@ -47,6 +47,9 @@ from weather import WeatherService
 
 logger = logging.getLogger("smart_irrigation.controller")
 
+# Shown as the zone's AI status after an emergency stop switched its auto mode off.
+EMERGENCY_AUTO_OFF_TEXT_AR = "تم إيقاف الطوارئ وتعطيل الري التلقائي لهذه المجموعة. فعّله من جديد عندما تريد."
+
 Clock = Callable[[], datetime]
 
 REBOOT_SECONDS = 8
@@ -857,6 +860,29 @@ class SystemController:
             )
             return outcome
 
+    def _disable_auto_after_emergency(self, zone_id: int | None, actor: str, ip: str, now: datetime) -> list[int]:
+        """The AI must not restart what the user just stopped: switch auto mode off for the zones the stop covered.
+
+        Runs after the pumps are stopped and persisted, so a failure here is logged (class name only) and never
+        undoes or fails the stop. Auto mode comes back only when the user turns it on again (`set_auto_mode`).
+        Returns the zones whose auto mode was on.
+        """
+        disabled: list[int] = []
+        try:
+            zones = [self.store.get_zone(zone_id)] if zone_id is not None else self.store.list_zones()
+            for zone in zones:
+                if zone is None or not zone["auto_mode"]:
+                    continue
+                self.store.update_zone(zone["id"], auto_mode=False)
+                disabled.append(zone["id"])
+                self._set_ai(zone["id"], "emergency_stop", EMERGENCY_AUTO_OFF_TEXT_AR, now)
+                self.audit.log(
+                    actor, "set_mode", "ok", ip=ip, params={"auto": False, "zone_id": zone["id"], "reason": "emergency_stop"}
+                )
+        except Exception as exc:  # noqa: BLE001 - nothing here may stop the stop
+            logger.warning("auto mode not disabled after an emergency stop (%s)", type(exc).__name__)
+        return disabled
+
     def _remember_emergency_press(self, zone_id: int | None, now: datetime) -> None:
         """Records WHEN the emergency button was pressed, only so the field map can show it.
 
@@ -879,11 +905,20 @@ class SystemController:
             stopped = [p["id"] for p in pumps if self._stop_pump(p["id"], now, "emergency_stop")]
             if zone_id is None:
                 self._run_baselines.clear()
-            self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped, "zone_id": zone_id})
+            disabled = self._disable_auto_after_emergency(zone_id, actor, ip, now)
+            self.audit.log(
+                actor, "pump_stop_all", "ok", ip=ip,
+                params={"stopped": stopped, "zone_id": zone_id, "auto_disabled": disabled},
+            )
             self._remember_emergency_press(zone_id, now)  # last, and it can never undo or fail the stop above
-            if zone_id is not None:
-                return CommandOutcome(True, "ok", "تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).")
-            return CommandOutcome(True, "ok", "تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).")
+            message = (
+                "تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ)."
+                if zone_id is not None
+                else "تم إيقاف جميع المضخات فوراً (إيقاف طوارئ)."
+            )
+            if disabled:
+                message += " وتم تعطيل الري التلقائي، فعّله من جديد عندما تريد."
+            return CommandOutcome(True, "ok", message)
 
     def set_weather_sync(self, enabled: bool, actor: str, ip: str) -> CommandOutcome:
         with self.lock, self.db.transaction():
