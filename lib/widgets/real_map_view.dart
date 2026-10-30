@@ -10,9 +10,12 @@ import '../core/aerial.dart';
 import '../core/app_exception.dart';
 import '../core/geo.dart';
 import '../models/field_map.dart';
+import '../models/irrigation_elements.dart';
+import '../providers/elements_provider.dart';
 import '../providers/map_provider.dart';
 import '../services/service_locator.dart';
 import 'app_snackbar.dart';
+import 'irrigation_elements_ui.dart';
 import 'field_map_view.dart';
 import 'osm_attribution.dart';
 import 'osm_tile_provider.dart';
@@ -51,6 +54,8 @@ class _RealMapViewState extends State<RealMapView> {
   GeoPoint? _dragPoint;
   _Item? _placing; // an unplaced item chosen from the tray, waiting for a tap inside its zone
   bool _noticed = false; // the "could not load" message is shown once per failure
+  String? _elDragKey; // 'center' or 'p<i>': the handle of the selected irrigation element being dragged
+  GeoPoint? _elDragPoint;
 
   @override
   void initState() {
@@ -59,6 +64,9 @@ class _RealMapViewState extends State<RealMapView> {
     final locator = context.read<ServiceLocator>();
     _tiles = locator.tileProviderFactory?.call(_health) ?? OsmTileProvider(health: _health);
     context.read<MapProvider>().loadAerial();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<ElementsProvider>().load();
+    });
   }
 
   @override
@@ -126,7 +134,112 @@ class _RealMapViewState extends State<RealMapView> {
     }
   }
 
+  // ---------------------------------------------------------------- irrigation elements
+
+  List<GeoPoint>? _ringOf(int? zoneId) {
+    for (final z in context.read<MapProvider>().map?.zones ?? const <MapZoneItem>[]) {
+      if (z.zoneId == zoneId && z.hasBoundary) return z.boundary;
+    }
+    return null;
+  }
+
+  void _elementProblem(String message, [String code = 'element_outside_boundary']) =>
+      AppSnackbar.error(context, AppException(AppErrorType.validation, message, code: code));
+
+  Future<void> _onElementTap(GeoPoint at) async {
+    final elements = context.read<ElementsProvider>();
+    final zoneId = elements.zoneId ?? context.read<MapProvider>().map?.zones.where((z) => z.hasBoundary).firstOrNull?.zoneId;
+    final ring = _ringOf(zoneId);
+    if (zoneId == null || ring == null || elements.tool == ElementTool.none) return;
+    if (!Geo.contains(ring, at)) {
+      _elementProblem(elements.tool == ElementTool.sprinkler
+          ? 'مركز المرشّة خارج حدود الأرض. ضعه داخل الحدود.'
+          : 'نقطة الخط خارج حدود الأرض. ضعها داخل الحدود.');
+      return;
+    }
+    if (elements.tool == ElementTool.dripLine) {
+      elements.addDraftPoint(at);
+      return;
+    }
+    final draft = await askSprinkler(context, center: at);
+    if (draft == null || !mounted) return;
+    final result = await elements.add(zoneId, draft);
+    if (mounted) AppSnackbar.result(context, result, onSuccess: (e) => 'تمت إضافة ${e.title}.');
+  }
+
+  Future<void> _finishLine(List<GeoPoint> points) async {
+    final elements = context.read<ElementsProvider>();
+    final zoneId = elements.zoneId ?? context.read<MapProvider>().map?.zones.where((z) => z.hasBoundary).firstOrNull?.zoneId;
+    if (zoneId == null) return;
+    final draft = await askDrip(context, points: points);
+    if (draft == null || !mounted) return;
+    final result = await elements.add(zoneId, draft);
+    if (mounted) AppSnackbar.result(context, result, onSuccess: (e) => 'تمت إضافة ${e.title}.');
+  }
+
+  Future<void> _dropElementHandle(IrrigationElement e) async {
+    final key = _elDragKey, point = _elDragPoint;
+    setState(() {
+      _dragging = false;
+      _elDragKey = null;
+      _elDragPoint = null;
+    });
+    if (key == null || point == null) return;
+    final ring = _ringOf(e.zoneId);
+    if (ring == null || !Geo.contains(ring, point)) {
+      _elementProblem('الموقع خارج حدود الأرض. أُعيد العنصر إلى مكانه.');
+      return;
+    }
+    final ElementDraft changes;
+    if (e.isSprinkler) {
+      changes = ElementDraft(kind: e.kind, center: point);
+    } else {
+      final i = int.parse(key.substring(1));
+      changes = ElementDraft(kind: e.kind, points: [...e.points!]..[i] = point);
+    }
+    final result = await context.read<ElementsProvider>().change(e.id, changes);
+    if (mounted && !result.isSuccess) AppSnackbar.result(context, result);
+  }
+
+  List<Marker> _elementHandles(IrrigationElement e) {
+    Marker handle(String key, GeoPoint at) => Marker(
+          point: _ll(_elDragKey == key ? _elDragPoint ?? at : at),
+          width: 30,
+          height: 30,
+          child: Listener(
+            key: ValueKey('el-handle-${e.id}-$key'),
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (_) => setState(() {
+              _dragging = true;
+              _elDragKey = key;
+              _elDragPoint = at;
+            }),
+            onPointerMove: (ev) => setState(() => _elDragPoint = _movedBy(_elDragPoint ?? at, ev.delta)),
+            onPointerUp: (_) => _dropElementHandle(e),
+            onPointerCancel: (_) => setState(() {
+              _dragging = false;
+              _elDragKey = null;
+              _elDragPoint = null;
+            }),
+            child: Container(
+              decoration: BoxDecoration(
+                color: AppColors.accent.withValues(alpha: 0.9),
+                shape: BoxShape.circle,
+                border: Border.all(color: AppColors.onAccent, width: 2),
+              ),
+              child: const Icon(Icons.open_with_rounded, size: 14, color: AppColors.onAccent),
+            ),
+          ),
+        );
+    if (e.isSprinkler) return [handle('center', e.center!)];
+    return [for (var i = 0; i < e.points!.length; i++) handle('p$i', e.points![i])];
+  }
+
   void _onMapTap(LatLng at) {
+    if (context.read<MapProvider>().elementsEditing) {
+      _onElementTap(_gp(at));
+      return;
+    }
     final item = _placing;
     if (item == null) return;
     setState(() => _placing = null);
@@ -152,6 +265,11 @@ class _RealMapViewState extends State<RealMapView> {
     final without = (provider.map?.zones.length ?? 0) - zones.length;
     final all = [for (final z in zones) ...z.boundary!.map(_ll)];
     final editing = provider.geoEditing;
+    final elementsEditing = provider.elementsEditing;
+    final elements = context.watch<ElementsProvider>();
+    final plans = [for (final z in zones) ?elements.planOf(z.zoneId)];
+    final shown = [for (final p in plans) ...p.elements.where((e) => !e.outsideBoundary)];
+    final selected = elements.selectedId == null ? null : elements.elementById(elements.selectedId!);
     final aerial = provider.aerial;
     final total = [for (final z in zones) ..._itemsOf(z)].length;
     final unplaced = [
@@ -212,7 +330,82 @@ class _RealMapViewState extends State<RealMapView> {
                   maxNativeZoom: 19,
                 ),
                 if (aerial != null) _aerialLayer(aerial),
-                PolygonLayer(polygons: [for (final z in zones) _polygon(z, editing)]),
+                PolygonLayer(polygons: [for (final z in zones) _polygon(z, editing || elementsEditing)]),
+                if (elements.showGaps && plans.any((p) => p.coverage?.gaps.isNotEmpty ?? false))
+                  PolygonLayer(
+                    polygons: [
+                      for (final p in plans)
+                        for (final g in p.coverage?.gaps ?? const <List<double>>[])
+                          Polygon(
+                            points: [LatLng(g[0], g[1]), LatLng(g[0], g[3]), LatLng(g[2], g[3]), LatLng(g[2], g[1])],
+                            color: AppColors.gap.withValues(alpha: 0.38),
+                            borderStrokeWidth: 0,
+                          ),
+                    ],
+                  ),
+                CircleLayer(
+                  circles: [
+                    for (final e in shown)
+                      if (e.isSprinkler)
+                        CircleMarker(
+                          point: _ll(e.center!),
+                          radius: e.radiusM!,
+                          useRadiusInMeter: true,
+                          color: AppColors.water.withValues(alpha: 0.2),
+                          borderColor: AppColors.water,
+                          borderStrokeWidth: elements.selectedId == e.id ? 3.5 : 1.5,
+                        ),
+                  ],
+                ),
+                PolylineLayer(
+                  polylines: [
+                    for (final e in shown)
+                      if (!e.isSprinkler)
+                        Polyline(
+                          points: [for (final p in e.points!) _ll(p)],
+                          strokeWidth: elements.selectedId == e.id ? 6 : 3.5,
+                          color: AppColors.water,
+                        ),
+                    if (elementsEditing && elements.draftLine.length >= 2)
+                      Polyline(points: [for (final p in elements.draftLine) _ll(p)], strokeWidth: 3, color: AppColors.accent),
+                  ],
+                ),
+                MarkerLayer(
+                  markers: [
+                    for (final e in shown)
+                      Marker(
+                        point: _ll(e.isSprinkler ? e.center! : e.points![e.points!.length ~/ 2]),
+                        width: 34,
+                        height: 22,
+                        child: IgnorePointer(
+                          child: Container(
+                            key: ValueKey('el-mark-${e.id}'),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: AppColors.card.withValues(alpha: 0.9),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text('${e.isSprinkler ? 'م' : 'ت'}${e.number}', style: const TextStyle(fontSize: 11)),
+                          ),
+                        ),
+                      ),
+                    if (elementsEditing)
+                      for (var i = 0; i < elements.draftLine.length; i++)
+                        Marker(
+                          point: _ll(elements.draftLine[i]),
+                          width: 16,
+                          height: 16,
+                          child: Container(
+                            key: ValueKey('el-draft-$i'),
+                            decoration: BoxDecoration(
+                              color: AppColors.card,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppColors.accent, width: 2),
+                            ),
+                          ),
+                        ),
+                  ],
+                ),
                 MarkerLayer(markers: [for (final z in zones) _label(z, provider, editing)]),
                 MarkerLayer(
                   markers: [
@@ -221,6 +414,7 @@ class _RealMapViewState extends State<RealMapView> {
                   ],
                 ),
                 if (provider.aerialEditing && aerial != null) MarkerLayer(markers: _aerialHandles(aerial.placement)),
+                if (elementsEditing && selected != null && !selected.outsideBoundary) MarkerLayer(markers: _elementHandles(selected)),
                 const OsmAttribution(),
               ],
             ),
@@ -238,6 +432,18 @@ class _RealMapViewState extends State<RealMapView> {
             ),
           ),
         if (provider.aerialEditing) _AerialPanel(onProblem: _showAerialProblem),
+        if (elementsEditing) ElementsPanel(zones: zones, onAddLine: _finishLine),
+        if (plans.any((p) => p.coverage != null))
+          SwitchListTile(
+            key: const ValueKey('show-gaps'),
+            contentPadding: EdgeInsets.zero,
+            value: elements.showGaps,
+            onChanged: elements.setShowGaps,
+            title: const Text('إظهار فجوات التغطية'),
+            subtitle: const Text('المناطق البنفسجية داخل الأرض لا تصلها مرشّة ولا خط تقطير. تقدير بشبكة عيّنات وليس قياساً.', key: ValueKey('gap-legend')),
+          ),
+        for (final p in plans)
+          if (p.elements.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: PlanCard(plan: p)),
       ],
     );
   }

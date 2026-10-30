@@ -14,6 +14,7 @@ abstract final class AppColors {
   static const Color danger = Color(0xFFFF4D4D);
   static const Color warning = Color(0xFFFFB020);
   static const Color water = Color(0xFF00E5C8);
+  static const Color gap = Color(0xFFB388FF); // land that no sprinkler or drip line reaches (an estimate)
   static const Color onAccent = Color(0xFF0A0A0A);
 }
 

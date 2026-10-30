@@ -37,6 +37,26 @@ class BoundaryMeasure {
   final double perimeterM;
 }
 
+class CoverageGrid {
+  const CoverageGrid({
+    required this.cellSizeM,
+    required this.cellsTotal,
+    required this.cellsInside,
+    required this.cellsCovered,
+    required this.percent,
+    required this.gaps,
+  });
+
+  final double cellSizeM;
+  final int cellsTotal;
+  final int cellsInside;
+  final int cellsCovered;
+  final double percent;
+
+  /// Row runs `[south, west, north, east]` in degrees of the land nothing reaches.
+  final List<List<double>> gaps;
+}
+
 class Geo {
   const Geo._();
 
@@ -258,6 +278,165 @@ class Geo {
   static bool contains(List<GeoPoint> polygon, GeoPoint p) {
     final plane = _planeFor([...polygon, p]);
     return _state([for (final q in polygon) plane.toXy(q)], plane.toXy(p)) != 'outside';
+  }
+
+  // ---------------------------------------------------------------- irrigation elements (estimates only)
+
+  static const int maxGridCells = 10000;
+
+  /// Signed area of (circle of radius [r] at the origin) intersected with the triangle (origin, a, b).
+  static double _triCircleSignedArea((double, double) a, (double, double) b, double r) {
+    final dx = b.$1 - a.$1, dy = b.$2 - a.$2;
+    final qa = dx * dx + dy * dy;
+    final cuts = <double>[0, 1];
+    if (qa > 0) {
+      final qb = a.$1 * dx + a.$2 * dy;
+      final qc = a.$1 * a.$1 + a.$2 * a.$2 - r * r;
+      final disc = qb * qb - qa * qc;
+      if (disc > 0) {
+        final root = math.sqrt(disc);
+        for (final t in [(-qb - root) / qa, (-qb + root) / qa]) {
+          if (t > 0 && t < 1) cuts.add(t);
+        }
+      }
+    }
+    cuts.sort();
+    var total = 0.0;
+    for (var i = 0; i + 1 < cuts.length; i++) {
+      final t0 = cuts[i], t1 = cuts[i + 1];
+      final p = (a.$1 + dx * t0, a.$2 + dy * t0);
+      final q = (a.$1 + dx * t1, a.$2 + dy * t1);
+      final mid = (a.$1 + dx * (t0 + t1) / 2, a.$2 + dy * (t0 + t1) / 2);
+      final cross = p.$1 * q.$2 - p.$2 * q.$1;
+      if (mid.$1 * mid.$1 + mid.$2 * mid.$2 <= r * r) {
+        total += cross / 2;
+      } else {
+        total += r * r * math.atan2(cross, p.$1 * q.$1 + p.$2 * q.$2) / 2;
+      }
+    }
+    return total;
+  }
+
+  /// Exact area (m²) of the part of a circle that lies inside the polygon, for any simple polygon.
+  static double circlePolygonAreaM2(List<GeoPoint> polygon, GeoPoint center, double radiusM) {
+    final plane = planeAround(center);
+    final ring = [for (final p in polygon) plane.toXy(p)];
+    var total = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      total += _triCircleSignedArea(ring[i], ring[(i + 1) % ring.length], radiusM);
+    }
+    return total.abs();
+  }
+
+  static double polylineLengthM(List<GeoPoint> line) {
+    final plane = _planeFor(line);
+    final xy = [for (final p in line) plane.toXy(p)];
+    var total = 0.0;
+    for (var i = 0; i + 1 < xy.length; i++) {
+      total += math.sqrt(math.pow(xy[i + 1].$1 - xy[i].$1, 2) + math.pow(xy[i + 1].$2 - xy[i].$2, 2));
+    }
+    return total;
+  }
+
+  /// Every point of the line is on the land and no segment leaves it (it may touch the boundary).
+  static bool polylineInside(List<GeoPoint> polygon, List<GeoPoint> line) {
+    final plane = _planeFor([...polygon, ...line]);
+    final ring = [for (final p in polygon) plane.toXy(p)];
+    final xy = [for (final p in line) plane.toXy(p)];
+    if (xy.any((p) => _state(ring, p) == 'outside')) return false;
+    for (var i = 0; i + 1 < xy.length; i++) {
+      final a = xy[i], b = xy[i + 1];
+      for (var k = 0; k < ring.length; k++) {
+        if (_cross(a, b, ring[k], ring[(k + 1) % ring.length])) return false;
+      }
+      if (_state(ring, ((a.$1 + b.$1) / 2, (a.$2 + b.$2) / 2)) == 'outside') return false;
+    }
+    return true;
+  }
+
+  /// Which part of the land no sprinkler circle and no drip strip reaches, by sampling a grid of at most [maxCells]
+  /// cells. An estimate: a cell counts as covered when its centre is, and a strip is counted at least one cell wide.
+  static CoverageGrid coverageGrid(
+    List<GeoPoint> polygon,
+    List<(GeoPoint, double)> circles,
+    List<(List<GeoPoint>, double)> strips, {
+    int maxCells = maxGridCells,
+  }) {
+    final plane = _planeFor(polygon);
+    final ring = [for (final p in polygon) plane.toXy(p)];
+    final minX = ring.map((p) => p.$1).reduce(math.min), maxX = ring.map((p) => p.$1).reduce(math.max);
+    final minY = ring.map((p) => p.$2).reduce(math.min), maxY = ring.map((p) => p.$2).reduce(math.max);
+    final width = math.max(maxX - minX, 1e-6), height = math.max(maxY - minY, 1e-6);
+    var cell = math.max(math.sqrt(width * height / maxCells), 0.01);
+    while ((width / cell).ceil() * (height / cell).ceil() > maxCells) {
+      cell *= 1.02;
+    }
+    final nx = (width / cell).ceil(), ny = (height / cell).ceil();
+    final covered = List.generate(ny, (_) => List.filled(nx, false));
+
+    void near(double x0, double y0, double x1, double y1, void Function(int i, int j, double x, double y) visit) {
+      final i0 = math.max(0, ((x0 - minX) / cell).floor()), i1 = math.min(nx - 1, ((x1 - minX) / cell).floor());
+      final j0 = math.max(0, ((y0 - minY) / cell).floor()), j1 = math.min(ny - 1, ((y1 - minY) / cell).floor());
+      for (var j = j0; j <= j1; j++) {
+        for (var i = i0; i <= i1; i++) {
+          visit(i, j, minX + (i + 0.5) * cell, minY + (j + 0.5) * cell);
+        }
+      }
+    }
+
+    for (final (centre, radius) in circles) {
+      final c = plane.toXy(centre);
+      near(c.$1 - radius, c.$2 - radius, c.$1 + radius, c.$2 + radius, (i, j, x, y) {
+        if ((x - c.$1) * (x - c.$1) + (y - c.$2) * (y - c.$2) <= radius * radius) covered[j][i] = true;
+      });
+    }
+    for (final (line, halfWidth) in strips) {
+      final half = math.max(halfWidth, cell / 2);
+      final xy = [for (final p in line) plane.toXy(p)];
+      for (var k = 0; k + 1 < xy.length; k++) {
+        final a = xy[k], b = xy[k + 1];
+        near(math.min(a.$1, b.$1) - half, math.min(a.$2, b.$2) - half, math.max(a.$1, b.$1) + half,
+            math.max(a.$2, b.$2) + half, (i, j, x, y) {
+          if (!covered[j][i] && _distToSegment(a, b, (x, y)) <= half) covered[j][i] = true;
+        });
+      }
+    }
+
+    var inside = 0, coveredInside = 0;
+    final gaps = <List<double>>[];
+    for (var j = 0; j < ny; j++) {
+      int? runStart;
+      for (var i = 0; i <= nx; i++) {
+        var isGap = false;
+        if (i < nx) {
+          final x = minX + (i + 0.5) * cell, y = minY + (j + 0.5) * cell;
+          if (_state(ring, (x, y)) != 'outside') {
+            inside++;
+            if (covered[j][i]) {
+              coveredInside++;
+            } else {
+              isGap = true;
+            }
+          }
+        }
+        if (isGap && runStart == null) {
+          runStart = i;
+        } else if (!isGap && runStart != null) {
+          final sw = plane.toLatLon((minX + runStart * cell, minY + j * cell));
+          final ne = plane.toLatLon((minX + i * cell, minY + (j + 1) * cell));
+          gaps.add([sw.latitude, sw.longitude, ne.latitude, ne.longitude]);
+          runStart = null;
+        }
+      }
+    }
+    return CoverageGrid(
+      cellSizeM: cell,
+      cellsTotal: nx * ny,
+      cellsInside: inside,
+      cellsCovered: coveredInside,
+      percent: inside == 0 ? 0 : (1000 * coveredInside / inside).round() / 10,
+      gaps: gaps,
+    );
   }
 
   /// Great-circle distance in kilometres.

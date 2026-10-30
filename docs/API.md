@@ -269,7 +269,7 @@ Returns `{"pump_id", "device_id", "zone_id", "kind", "name", "flow_lpm", "flow_e
 
 ## Field map (`X-API-Key`)
 
-A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 8`.
+A 2D plan of the garden. **Display only:** the layout is never read by the pump controller, the irrigation rules or the safety limits, and changing it cannot start, stop or limit a pump (a test checks the imports statically and the behaviour). The database is `SCHEMA_VERSION = 9`.
 
 * A **zone** is a rectangle `{x, y, width, height}` in fractions (0..1) of the map. `x + width` and `y + height` must be at most 1, each side at least `0.05`. Rectangles never overlap (touching edges is fine).
 * A **sensor** or **pump** has `{x, y}` (0..1) as a fraction of **its own zone's rectangle**, so moving or resizing a zone carries them along. Without a stored position the map places them on a row inside the zone (sensors above, pumps below). Moving a sensor or pump to another zone forgets its position.
@@ -338,6 +338,37 @@ Forgets the boundary; the zone keeps its `area_m2`. Audit `zone_boundary_clear`.
 `{"query": "..."}` (2–100 characters) → `{"results": [{"name", "latitude", "longitude"}], "attribution": "© OpenStreetMap contributors"}`, at most 5. Calls Nominatim from the server, one request per button press (the app never searches while typing), at most **one request per second** for the whole application (`429 geo_search_rate_limited` with `retry_after_seconds`), repeats answered from a small in-memory cache. The search text is never logged. `GEO_SEARCH_ENABLED=false` switches it off (`503 geo_search_disabled`); an unreachable service is `502 geo_search_failed`. `GEO_USER_AGENT` sets the identifying User-Agent (set it to your app name and contact). Nominatim policy: https://operations.osmfoundation.org/policies/nominatim/.
 
 **Map tiles** are loaded by the app directly from `tile.openstreetmap.org` for interactive viewing only (no prefetching, no offline use, attribution always visible, `userAgentPackageName` set). If no tile ever loads the app returns to the 2D plan with an Arabic message.
+
+## Irrigation elements: sprinklers and drip lines (`X-API-Key`)
+
+Drawn on a zone's real boundary. **Advisory estimates only:** `irrigation_elements.py` is imported by nothing that decides or advises (controller, rules, store, water, stats, advisor, fieldmap, scanner, boundary, geo, weather, security, config; a test checks the imports statically), it only **reads** the zone's daily water need and the pump limits to show what the numbers the user entered would mean, and it never writes any of them. It starts, stops and limits no pump, changes no run time, safety limit or AI decision, and **no geometry or coordinate is ever sent to Gemini** (a test reads every prompt). Audit entries (`irrigation_element_add|update|delete`) carry the zone id, element id and kind, **never coordinates**.
+
+`SCHEMA_VERSION = 9` adds `irrigation_elements` (zone FK with `ON DELETE CASCADE`, `kind` `sprinkler|drip_line`, geometry as JSON, and CHECK constraints on every range). A zone needs a saved boundary first (`409 zone_without_boundary`).
+
+| Value | Range |
+|---|---|
+| Sprinkler radius | 0.5 – 50 m |
+| Sprinkler flow | 0.1 – 200 L/min |
+| Drip line points | 2 – 50, every point and every segment inside the boundary |
+| Emitter spacing | 5 – 200 cm |
+| Emitter flow | 0.1 – 20 L/h |
+| Wetted width | 0.1 – 3 m (default 0.4) |
+| Per zone | at most 30 sprinklers and 10 drip lines (`409 too_many_elements`) |
+
+Refusals are `422` with a stable `code` (`value_out_of_range`, `invalid_value`, `invalid_element`, `element_outside_boundary`) and an Arabic message; NaN, Infinity, booleans, strings and unknown fields are refused. Sprinkler centre outside the land, or a drip segment crossing out of a concave land, is `element_outside_boundary`.
+
+### `GET /api/zones/{id}/irrigation-elements` · `POST` (201) · `PATCH /api/irrigation-elements/{id}` · `DELETE /api/irrigation-elements/{id}`
+Create a sprinkler: `{"kind": "sprinkler", "center": {"latitude", "longitude"}, "radius_m": 10, "flow_lpm": 12}`; a drip line: `{"kind": "drip_line", "points": [{"latitude", "longitude"}, ...], "spacing_cm": 40, "emitter_lph": 2, "wet_width_m": 0.4}`. PATCH takes only the fields of that kind. Each element comes back with `number` (1.. within its kind), `outside_boundary` and the computed figures:
+* **Sprinkler:** `coverage_area_m2` = the circle **clipped to the polygon** (exact, any simple polygon, including concave), `rate_mm_per_h = flow_lpm × 60 ÷ coverage_area_m2`.
+* **Drip line:** `length_m`, `emitters = floor(length ÷ spacing) + 1`, `line_flow_lph = emitters × emitter_lph` (and `flow_lpm`), `wetted_area_m2 = length × wet_width`, `rate_mm_per_h = line_flow_lph ÷ wetted_area_m2`.
+* An element no longer inside the (changed) boundary is `outside_boundary: true` and is left out of every figure of the plan.
+
+### `GET /api/zones/{id}/irrigation-plan` · `GET /api/irrigation-plans`
+`{"label_ar": "تقدير من مواصفات أدخلها المستخدم", "elements", "sprinkler_count", "drip_line_count", "total_flow_lpm", "daily_liters", "estimated_minutes", "max_run_minutes", "needs_multiple_sessions", "sessions", "session_note_ar", "pump_flow_lpm", "pump_flow_note_ar", "coverage": {"percent", "cell_size_m", "cells_inside", "gaps", "note_ar"}, "warnings"}`.
+* `estimated_minutes = daily_liters ÷ total_flow_lpm` (`daily_liters` is `water-need` exactly as it is; `null` with the reasons in `warnings` when the plant, Kc or area is missing).
+* If it exceeds the water pump's `max_run_seconds` (600 s today) the plan says `needs_multiple_sessions` with `sessions = ceil(minutes ÷ max_run_minutes)` and an Arabic note that includes the mandatory cooldown; **no limit is changed**.
+* If the sum of the elements' flow differs by more than 10 % from the pump's `flow_liters_per_minute`, `pump_flow_note_ar` explains it (and says the pump flow may be an unmeasured estimate); **nothing is changed**.
+* `coverage` samples a grid over the land of **at most 10,000 cells** (cell size adapts to the area): `percent` is the share of cells whose centre is inside a sprinkler circle or a drip strip (a strip counts at least one cell wide). `gaps` are row runs `[south, west, north, east]` in degrees of the cells nothing reaches. It is an estimate, not a measurement.
 
 ## Weather, alerts, scanner (`X-API-Key`)
 

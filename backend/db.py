@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -271,6 +271,27 @@ ALTER TABLE pumps ADD COLUMN geo_lon REAL CHECK (geo_lon IS NULL OR (geo_lon >= 
 """
 
 
+# Phase C2 stage 3: irrigation elements (sprinklers and drip lines) drawn on a zone's land. Advisory estimates only:
+# no pump, rule, decision or Gemini prompt reads this table. Deleting a zone deletes its elements.
+MIGRATION_V9 = """
+CREATE TABLE irrigation_elements (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone_id       INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('sprinkler', 'drip_line')),
+    geometry_json TEXT NOT NULL,
+    radius_m      REAL CHECK (radius_m IS NULL OR (radius_m >= 0.5 AND radius_m <= 50)),
+    flow_lpm      REAL CHECK (flow_lpm IS NULL OR (flow_lpm >= 0.1 AND flow_lpm <= 200)),
+    spacing_cm    REAL CHECK (spacing_cm IS NULL OR (spacing_cm >= 5 AND spacing_cm <= 200)),
+    emitter_lph   REAL CHECK (emitter_lph IS NULL OR (emitter_lph >= 0.1 AND emitter_lph <= 20)),
+    wet_width_m   REAL CHECK (wet_width_m IS NULL OR (wet_width_m >= 0.1 AND wet_width_m <= 3)),
+    created_at    TEXT NOT NULL,
+    CHECK (kind <> 'sprinkler' OR (radius_m IS NOT NULL AND flow_lpm IS NOT NULL)),
+    CHECK (kind <> 'drip_line' OR (spacing_cm IS NOT NULL AND emitter_lph IS NOT NULL AND wet_width_m IS NOT NULL))
+);
+CREATE INDEX idx_irrigation_elements_zone ON irrigation_elements(zone_id);
+"""
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -315,6 +336,9 @@ class Database:
                 version = 7
             if version == 7:
                 self._conn.executescript("BEGIN;" + MIGRATION_V8 + "PRAGMA user_version = 8; COMMIT;")
+                version = 8
+            if version == 8:
+                self._conn.executescript("BEGIN;" + MIGRATION_V9 + "PRAGMA user_version = 9; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

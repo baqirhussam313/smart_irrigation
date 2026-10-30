@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, model_validator
 
 PumpName = Literal["water", "fertilizer"]
 AlertType = Literal["pipe_leak", "pump_failure", "sensor_offline", "low_battery", "sensor_out_of_range"]
@@ -946,3 +946,81 @@ class GeoLayoutResult(BaseModel):
     ok: bool = True
     sensors: int
     pumps: int
+
+
+# ---------------------------------------------------------------- irrigation elements (advisory estimates only)
+
+ElementKind = Literal["sprinkler", "drip_line"]
+
+
+class ElementCreate(StrictModel):
+    """Ranges are checked in irrigation_elements.py so every refusal has a clear Arabic message."""
+
+    kind: ElementKind
+    center: GeoPositionItem | None = None
+    radius_m: StrictFloat | None = None
+    flow_lpm: StrictFloat | None = None
+    points: list[GeoPositionItem] | None = Field(default=None, max_length=200)
+    spacing_cm: StrictFloat | None = None
+    emitter_lph: StrictFloat | None = None
+    wet_width_m: StrictFloat | None = None
+
+
+class ElementUpdate(StrictModel):
+    center: GeoPositionItem | None = None
+    radius_m: StrictFloat | None = None
+    flow_lpm: StrictFloat | None = None
+    points: list[GeoPositionItem] | None = Field(default=None, max_length=200)
+    spacing_cm: StrictFloat | None = None
+    emitter_lph: StrictFloat | None = None
+    wet_width_m: StrictFloat | None = None
+
+
+class ElementView(BaseModel):
+    id: int
+    zone_id: int
+    kind: ElementKind
+    number: int  # 1.. within its kind, in the order they were added
+    outside_boundary: bool  # no longer inside the zone's current boundary: left out of every figure
+    center: BoundaryPoint | None = None
+    radius_m: float | None = None
+    flow_lpm: float | None = None
+    coverage_area_m2: float | None = None
+    rate_mm_per_h: float | None = None
+    points: list[BoundaryPoint] | None = None
+    spacing_cm: float | None = None
+    emitter_lph: float | None = None
+    wet_width_m: float | None = None
+    length_m: float | None = None
+    emitters: int | None = None
+    line_flow_lph: float | None = None
+    wetted_area_m2: float | None = None
+
+
+class PlanCoverage(BaseModel):
+    percent: float | None
+    cell_size_m: float | None
+    cells_inside: int
+    gaps: list[list[float]]  # [south, west, north, east] in degrees
+    note_ar: str
+
+
+class IrrigationPlan(BaseModel):
+    zone_id: int
+    zone_name: str
+    label_ar: str
+    has_boundary: bool
+    elements: list[ElementView]
+    sprinkler_count: int
+    drip_line_count: int
+    total_flow_lpm: float
+    daily_liters: float | None
+    estimated_minutes: float | None
+    max_run_minutes: float | None
+    needs_multiple_sessions: bool
+    sessions: int | None
+    session_note_ar: str | None
+    pump_flow_lpm: float | None
+    pump_flow_note_ar: str | None
+    coverage: PlanCoverage | None
+    warnings: list[str]

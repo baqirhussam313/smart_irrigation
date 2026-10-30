@@ -75,6 +75,7 @@ class MapProvider extends ChangeNotifier {
     _geoSensorDraft.clear();
     _geoPumpDraft.clear();
     _aerialEditing = false;
+    _elementsEditing = false;
     _manualView = null;
     _realFailed = false;
     _notify();
@@ -268,7 +269,7 @@ class MapProvider extends ChangeNotifier {
   }
 
   /// A view switch is refused while a draft is open, so no edit is lost.
-  bool get anyEditing => _editing || _geoEditing || _aerialEditing;
+  bool get anyEditing => _editing || _geoEditing || _aerialEditing || _elementsEditing;
 
   void showPlan() {
     if (anyEditing) return;
@@ -291,6 +292,24 @@ class MapProvider extends ChangeNotifier {
     _manualView = MapView.plan;
     _notify();
     return true;
+  }
+
+  // ---------------------------------------------------------------- irrigation elements (advisory estimates only)
+
+  bool _elementsEditing = false;
+
+  /// The sprinklers and drip lines are being edited on the real map (the state itself is in ElementsProvider).
+  bool get elementsEditing => _elementsEditing;
+
+  void beginElements() {
+    if (anyEditing || view != MapView.real) return;
+    _elementsEditing = true;
+    _notify();
+  }
+
+  void endElements() {
+    _elementsEditing = false;
+    _notify();
   }
 
   // ---------------------------------------------------------------- real positions of sensors and pumps

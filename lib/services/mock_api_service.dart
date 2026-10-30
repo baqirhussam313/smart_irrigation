@@ -14,6 +14,7 @@ import '../models/device.dart';
 import '../models/device_status.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
+import '../models/irrigation_elements.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -92,6 +93,21 @@ class _MSensor {
   Offset? pos; // inside the zone's rectangle (fractions), drawn for [posZone]
   int? posZone;
   GeoPoint? geo; // real position on the land, shown only while inside its zone's boundary
+}
+
+class _MElement {
+  _MElement(this.id, this.zoneId, this.kind);
+
+  final int id;
+  final int zoneId;
+  final ElementKind kind;
+  GeoPoint? center;
+  double? radiusM;
+  double? flowLpm;
+  List<GeoPoint>? points;
+  double? spacingCm;
+  double? emitterLph;
+  double? wetWidthM;
 }
 
 class _MPump {
@@ -1468,6 +1484,261 @@ class MockApiService implements IrrigationApi {
         statusCode: status,
       );
 
+  // ---------------------------------------------------------------- irrigation elements (advisory estimates only)
+
+  final Map<int, _MElement> _elements = {};
+  int _elementSeq = 0;
+
+  AppException _bad(String code, String message, [int status = 422, AppErrorType type = AppErrorType.validation]) =>
+      AppException(type, message, code: code, statusCode: status);
+
+  /// The same checks as the server, in the same order, with the same Arabic messages.
+  AppException? _checkElement(ElementKind kind, _MElement e, List<GeoPoint> ring) {
+    if (kind == ElementKind.sprinkler) {
+      final c = e.center;
+      if (c == null) return _bad('invalid_element', 'حدّد مركز المرشّة بالضغط على الخريطة داخل الأرض.');
+      if (!Geo.contains(ring, c)) return _bad('element_outside_boundary', 'مركز المرشّة خارج حدود الأرض. ضعه داخل الحدود.');
+      final problem = ElementLimits.sprinkler(radiusM: e.radiusM, flowLpm: e.flowLpm);
+      return problem == null ? null : _bad('value_out_of_range', problem);
+    }
+    final line = e.points;
+    if (line == null || line.length < ElementLimits.linePoints.$1 || line.length > ElementLimits.linePoints.$2) {
+      return _bad('invalid_element', 'خط التقطير يحتاج من ${ElementLimits.linePoints.$1} إلى ${ElementLimits.linePoints.$2} نقطة.');
+    }
+    if (line.any((p) => !p.latitude.isFinite || !p.longitude.isFinite)) return _bad('invalid_value', 'إحداثيات خارج النطاق.');
+    if (!Geo.polylineInside(ring, line)) {
+      return _bad('element_outside_boundary', 'جزء من خط التقطير خارج حدود الأرض. اجعل كل نقاطه وأجزائه داخل الحدود.');
+    }
+    if (Geo.polylineLengthM(line) < 0.05) return _bad('invalid_element', 'خط التقطير قصير جداً. باعد بين نقاطه.');
+    final problem = ElementLimits.dripLine(spacingCm: e.spacingCm, emitterLph: e.emitterLph, wetWidthM: e.wetWidthM);
+    return problem == null ? null : _bad('value_out_of_range', problem);
+  }
+
+  IrrigationElement _elementView(_MElement e, List<GeoPoint>? ring, int number) {
+    if (e.kind == ElementKind.sprinkler) {
+      final outside = ring == null || !Geo.contains(ring, e.center!);
+      final area = outside ? null : (Geo.circlePolygonAreaM2(ring, e.center!, e.radiusM!) * 100).round() / 100;
+      return IrrigationElement(
+        id: e.id,
+        zoneId: e.zoneId,
+        kind: e.kind,
+        number: number,
+        outsideBoundary: outside,
+        center: e.center,
+        radiusM: e.radiusM,
+        flowLpm: e.flowLpm,
+        coverageAreaM2: area,
+        rateMmPerH: area == null || area == 0 ? null : (e.flowLpm! * 60 / area * 100).round() / 100,
+      );
+    }
+    final line = e.points!;
+    final outside = ring == null || !Geo.polylineInside(ring, line);
+    final length = Geo.polylineLengthM(line);
+    // Lengths come from a local metric plane, good to about 5e-6 (20.0 m must still give 50 gaps of 40 cm).
+    final emitters = (length * 100 / e.spacingCm! * (1 + 2e-5) + 1e-3).floor() + 1;
+    final lph = emitters * e.emitterLph!;
+    final wetted = length * e.wetWidthM!;
+    return IrrigationElement(
+      id: e.id,
+      zoneId: e.zoneId,
+      kind: e.kind,
+      number: number,
+      outsideBoundary: outside,
+      points: line,
+      spacingCm: e.spacingCm,
+      emitterLph: e.emitterLph,
+      wetWidthM: e.wetWidthM,
+      lengthM: (length * 100).round() / 100,
+      emitters: emitters,
+      lineFlowLph: (lph * 100).round() / 100,
+      wettedAreaM2: (wetted * 100).round() / 100,
+      flowLpm: (lph / 60 * 1000).round() / 1000,
+      rateMmPerH: wetted <= 0 ? null : (lph / wetted * 100).round() / 100,
+    );
+  }
+
+  List<IrrigationElement> _elementViews(_MZone zone) {
+    final ring = zone.boundary;
+    final seen = {ElementKind.sprinkler: 0, ElementKind.dripLine: 0};
+    return [
+      for (final e in _elements.values.where((e) => e.zoneId == zone.id))
+        _elementView(e, ring, seen.update(e.kind, (n) => n + 1)),
+    ];
+  }
+
+  IrrigationPlan _plan(_MZone zone) {
+    final ring = zone.boundary;
+    final views = _elementViews(zone);
+    final warnings = <String>[];
+    for (final v in views.where((v) => v.outsideBoundary)) {
+      warnings.add('${v.isSprinkler ? 'المرشّة' : 'خط التقطير'} رقم ${v.number} خارج حدود الأرض الحالية فلا تُحسب في الأرقام.');
+    }
+    final usable = views.where((v) => !v.outsideBoundary).toList();
+    final sprinklers = usable.where((v) => v.isSprinkler).toList();
+    final lines = usable.where((v) => !v.isSprinkler).toList();
+    final totalFlow = (usable.fold<double>(0, (a, v) => a + (v.flowLpm ?? 0)) * 1000).round() / 1000;
+
+    final need = _waterFigure(zone.areaM2, zone, zone.irrigationType);
+    final daily = need.dailyLiters;
+    if (daily == null) warnings.addAll(need.warnings);
+    final minutes = daily == null || totalFlow <= 0 ? null : (daily / totalFlow * 10).round() / 10;
+    final pumps = _pumpsOf(zone.id).where((p) => p.kind == PumpType.water).toList();
+    final specs = [for (final p in pumps) _spec(p)];
+    double? maxRunMin;
+    var multiple = false;
+    int? sessions;
+    String? sessionNote;
+    if (specs.isNotEmpty) {
+      maxRunMin = (specs.map((s) => s.maxRunSeconds).reduce(min) / 60 * 10).round() / 10;
+      if (minutes != null && maxRunMin > 0) {
+        sessions = max(1, (minutes / maxRunMin - 1e-9).ceil());
+        multiple = sessions > 1;
+        if (multiple) {
+          final cooldown = (specs.map((s) => s.cooldownSeconds).reduce(min) / 60 * 10).round() / 10;
+          sessionNote = 'يحتاج أكثر من جلسة: الزمن المقدّر ${_g(minutes)} دقيقة والحد الأقصى لتشغيل المضخة المتواصل '
+              '${_g(maxRunMin)} دقيقة، أي نحو $sessions جلسات بينها فترة تبريد إلزامية (${_g(cooldown)} دقيقة). لم يُعدَّل أي حد.';
+        }
+        final cap = specs.map((s) => s.dailyCapLiters).reduce(min);
+        if (daily != null && daily > cap) {
+          warnings.add('الاحتياج اليومي (${_g(daily)} لتر) يتجاوز الحد اليومي للمضخة (${_g(cap)} لتر). لم يُعدَّل أي حد.');
+        }
+      }
+    } else if (minutes != null) {
+      warnings.add('لا توجد مضخة مياه في المجموعة، فلا يمكن مقارنة الزمن المقدّر بحد التشغيل.');
+    }
+    double? pumpFlow;
+    String? pumpNote;
+    if (specs.isNotEmpty) {
+      pumpFlow = (specs.fold<double>(0, (a, s) => a + s.flowLitersPerMinute) * 1000).round() / 1000;
+      if (totalFlow > 0 && (totalFlow - pumpFlow).abs() > 0.10 * pumpFlow) {
+        pumpNote = 'مجموع تدفق العناصر (${_g(totalFlow)} لتر/دقيقة) يختلف عن تدفق مضخة المجموعة '
+            '(${_g(pumpFlow)} لتر/دقيقة). هذا للتوضيح فقط ولم يُعدَّل أي شيء.';
+      }
+    }
+    PlanCoverage? coverage;
+    if (ring != null && (sprinklers.isNotEmpty || lines.isNotEmpty)) {
+      final grid = Geo.coverageGrid(
+        ring,
+        [for (final v in sprinklers) (v.center!, v.radiusM!)],
+        [for (final v in lines) (v.points!, v.wetWidthM! / 2)],
+      );
+      coverage = PlanCoverage(
+        percent: grid.percent,
+        cellSizeM: (grid.cellSizeM * 1000).round() / 1000,
+        cellsInside: grid.cellsInside,
+        gaps: grid.gaps,
+        noteAr: 'نسبة التغطية والفجوات تقدير بشبكة عيّنات، وليست قياساً. خطوط التقطير تُحسب بعرض لا يقل عن عرض خلية الشبكة.',
+      );
+    }
+    if (ring == null) warnings.add('لا توجد حدود للمجموعة، فلا يمكن حساب التغطية.');
+    return IrrigationPlan(
+      zoneId: zone.id,
+      zoneName: zone.name,
+      labelAr: 'تقدير من مواصفات أدخلها المستخدم',
+      hasBoundary: ring != null,
+      elements: views,
+      sprinklerCount: sprinklers.length,
+      dripLineCount: lines.length,
+      totalFlowLpm: totalFlow,
+      dailyLiters: daily,
+      estimatedMinutes: minutes,
+      maxRunMinutes: maxRunMin,
+      needsMultipleSessions: multiple,
+      sessions: sessions,
+      sessionNoteAr: sessionNote,
+      pumpFlowLpm: pumpFlow,
+      pumpFlowNoteAr: pumpNote,
+      coverage: coverage,
+      warnings: warnings,
+    );
+  }
+
+  static String _g(double v) => v == v.roundToDouble() ? v.round().toString() : v.toString();
+
+  @override
+  Future<Result<List<IrrigationPlan>>> getIrrigationPlans() => _respond(() => [
+        for (final z in _zones.values)
+          if (z.boundary != null || _elements.values.any((e) => e.zoneId == z.id)) _plan(z),
+      ]);
+
+  @override
+  Future<Result<IrrigationPlan>> getIrrigationPlan(int zoneId) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    return _respond(() => _plan(zone));
+  }
+
+  @override
+  Future<Result<IrrigationElement>> createElement(int zoneId, ElementDraft draft) {
+    final zone = _zones[zoneId];
+    if (zone == null) return _refuse(_zoneNotFound);
+    final ring = zone.boundary;
+    if (ring == null) {
+      return _refuse(_bad('zone_without_boundary', 'ارسم حدود المجموعة أولاً ثم أضف عناصر الري داخلها.', 409, AppErrorType.refused));
+    }
+    final isSprinkler = draft.kind == ElementKind.sprinkler;
+    if (isSprinkler ? (draft.points != null || draft.spacingCm != null || draft.emitterLph != null || draft.wetWidthM != null)
+        : (draft.center != null || draft.radiusM != null || draft.flowLpm != null)) {
+      return _refuse(_bad('invalid_element', 'حقول لا تخص هذا النوع من العناصر.'));
+    }
+    final count = _elements.values.where((e) => e.zoneId == zoneId && e.kind == draft.kind).length;
+    final limit = isSprinkler ? ElementLimits.maxSprinklers : ElementLimits.maxDripLines;
+    if (count >= limit) {
+      return _refuse(_bad('too_many_elements',
+          'وصلت إلى الحد الأقصى لعدد العناصر في المجموعة ($limit ${draft.kind.labelAr}).', 409, AppErrorType.refused));
+    }
+    final e = _MElement(++_elementSeq, zoneId, draft.kind)
+      ..center = draft.center
+      ..radiusM = draft.radiusM
+      ..flowLpm = draft.flowLpm
+      ..points = draft.points
+      ..spacingCm = draft.spacingCm
+      ..emitterLph = draft.emitterLph
+      ..wetWidthM = isSprinkler ? null : (draft.wetWidthM ?? ElementLimits.defaultWetWidthM);
+    final problem = _checkElement(draft.kind, e, ring);
+    if (problem != null) {
+      _elementSeq--;
+      return _refuse(problem);
+    }
+    _elements[e.id] = e;
+    final number = _elements.values.where((x) => x.zoneId == zoneId && x.kind == e.kind && x.id <= e.id).length;
+    return _respond(() => _elementView(e, ring, number));
+  }
+
+  @override
+  Future<Result<IrrigationElement>> updateElement(int elementId, ElementDraft changes) {
+    final e = _elements[elementId];
+    if (e == null) return _refuse(_bad('element_not_found', 'عنصر الري غير موجود.', 404, AppErrorType.notFound));
+    final ring = _zones[e.zoneId]?.boundary;
+    if (ring == null) return _refuse(_bad('zone_without_boundary', 'ارسم حدود المجموعة أولاً.', 409, AppErrorType.refused));
+    final isSprinkler = e.kind == ElementKind.sprinkler;
+    if (isSprinkler ? (changes.points != null || changes.spacingCm != null || changes.emitterLph != null || changes.wetWidthM != null)
+        : (changes.center != null || changes.radiusM != null || changes.flowLpm != null)) {
+      return _refuse(_bad('invalid_element', 'حقول لا تخص هذا النوع من العناصر.'));
+    }
+    final next = _MElement(e.id, e.zoneId, e.kind)
+      ..center = changes.center ?? e.center
+      ..radiusM = changes.radiusM ?? e.radiusM
+      ..flowLpm = changes.flowLpm ?? e.flowLpm
+      ..points = changes.points ?? e.points
+      ..spacingCm = changes.spacingCm ?? e.spacingCm
+      ..emitterLph = changes.emitterLph ?? e.emitterLph
+      ..wetWidthM = changes.wetWidthM ?? e.wetWidthM;
+    final problem = _checkElement(e.kind, next, ring);
+    if (problem != null) return _refuse(problem);
+    _elements[e.id] = next;
+    final number = _elements.values.where((x) => x.zoneId == e.zoneId && x.kind == e.kind && x.id <= e.id).length;
+    return _respond(() => _elementView(next, ring, number));
+  }
+
+  @override
+  Future<Result<bool>> deleteElement(int elementId) {
+    if (_elements.remove(elementId) == null) {
+      return _refuse(_bad('element_not_found', 'عنصر الري غير موجود.', 404, AppErrorType.notFound));
+    }
+    return _respond(() => true);
+  }
+
   /// A real position counts only while it is inside its zone's current boundary (same rule as the server).
   GeoPoint? _shownGeo(_MZone zone, GeoPoint? geo) {
     final ring = zone.boundary;
@@ -1898,6 +2169,7 @@ class MockApiService implements IrrigationApi {
   @override
   Future<Result<String>> deleteZone(int zoneId) {
     if (!_zones.containsKey(zoneId)) return _refuse(_zoneNotFound);
+    _elements.removeWhere((_, e) => e.zoneId == zoneId); // the elements go with their zone
     final now = _clock();
     _accountPumps(now);
     for (final pump in _pumpsOf(zoneId)) {

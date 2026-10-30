@@ -272,3 +272,143 @@ def distance_km(a: LatLon, b: LatLon) -> float:
     p1, p2 = math.radians(a.lat), math.radians(b.lat)
     h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(b.lon - a.lon) / 2) ** 2
     return 2 * 6371.0088 * math.asin(min(1.0, math.sqrt(h)))
+
+
+# ---------------------------------------------------------------- irrigation elements (estimates only)
+
+MAX_GRID_CELLS = 10_000
+
+
+def _tri_circle_signed_area(a: Point, b: Point, r: float) -> float:
+    """Signed area of (circle of radius r at the origin) intersected with the triangle (origin, a, b)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    # |a + t d|^2 = r^2  ->  (d.d) t^2 + 2 (a.d) t + (a.a - r^2) = 0
+    qa = dx * dx + dy * dy
+    cuts = [0.0, 1.0]
+    if qa > 0:
+        qb = a[0] * dx + a[1] * dy
+        qc = a[0] * a[0] + a[1] * a[1] - r * r
+        disc = qb * qb - qa * qc
+        if disc > 0:
+            root = math.sqrt(disc)
+            for t in ((-qb - root) / qa, (-qb + root) / qa):
+                if 0 < t < 1:
+                    cuts.append(t)
+    cuts.sort()
+    total = 0.0
+    for t0, t1 in zip(cuts, cuts[1:]):
+        p = (a[0] + dx * t0, a[1] + dy * t0)
+        q = (a[0] + dx * t1, a[1] + dy * t1)
+        mid = (a[0] + dx * (t0 + t1) / 2, a[1] + dy * (t0 + t1) / 2)
+        cross = p[0] * q[1] - p[1] * q[0]
+        if mid[0] * mid[0] + mid[1] * mid[1] <= r * r:
+            total += cross / 2  # inside the circle: the plain triangle
+        else:
+            total += r * r * math.atan2(cross, p[0] * q[0] + p[1] * q[1]) / 2  # outside: a circular sector
+    return total
+
+
+def circle_polygon_area_m2(points: Sequence[LatLon], center: LatLon, radius_m: float) -> float:
+    """Exact area (m2) of the part of a circle that lies inside the polygon, for any simple polygon."""
+    plane = Plane(center)
+    ring = [plane.to_xy(p) for p in points]  # the circle's centre is the origin
+    total = sum(_tri_circle_signed_area(a, b, radius_m) for a, b in zip(ring, ring[1:] + ring[:1]))
+    return abs(total)
+
+
+def polyline_length_m(points: Sequence[LatLon]) -> float:
+    plane = _plane_for(points)
+    xy = [plane.to_xy(p) for p in points]
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(xy, xy[1:]))
+
+
+def polyline_inside(ring_points: Sequence[LatLon], line: Sequence[LatLon]) -> bool:
+    """Every point of the line is on the land and no segment leaves it (it may touch the boundary)."""
+    plane = _plane_for(list(ring_points) + list(line))
+    ring = [plane.to_xy(p) for p in ring_points]
+    xy = [plane.to_xy(p) for p in line]
+    if any(_point_state(ring, p) == "outside" for p in xy):
+        return False
+    edges = list(zip(ring, ring[1:] + ring[:1]))
+    for a, b in zip(xy, xy[1:]):
+        if any(_segments_cross(a, b, c, d) for c, d in edges):
+            return False
+        if _point_state(ring, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) == "outside":
+            return False
+    return True
+
+
+def _dist_point_segment(p: Point, a: Point, b: Point) -> float:
+    return _dist_to_segment(a, b, p)
+
+
+def coverage_grid(
+    ring_points: Sequence[LatLon],
+    circles: Sequence[tuple[LatLon, float]],
+    strips: Sequence[tuple[Sequence[LatLon], float]],
+    max_cells: int = MAX_GRID_CELLS,
+) -> dict:
+    """Which part of the land no sprinkler circle and no drip strip reaches, by sampling a grid of at most `max_cells`.
+
+    `circles` are (centre, radius in m); `strips` are (line points, half width in m). The cell size adapts to the area.
+    An estimate: a cell counts as covered when its centre is. A drip strip is counted at least one cell wide. Returns the cell size, the counts, the covered percentage
+    and the gaps as row runs `[south, west, north, east]` in degrees.
+    """
+    plane = _plane_for(ring_points)
+    ring = [plane.to_xy(p) for p in ring_points]
+    min_x, max_x = min(p[0] for p in ring), max(p[0] for p in ring)
+    min_y, max_y = min(p[1] for p in ring), max(p[1] for p in ring)
+    width, height = max(max_x - min_x, 1e-6), max(max_y - min_y, 1e-6)
+    cell = max(math.sqrt(width * height / max_cells), 0.01)
+    while math.ceil(width / cell) * math.ceil(height / cell) > max_cells:
+        cell *= 1.02
+    nx, ny = math.ceil(width / cell), math.ceil(height / cell)
+    covered = [[False] * nx for _ in range(ny)]
+
+    def cells_near(x0: float, y0: float, x1: float, y1: float):
+        i0, i1 = max(0, int((x0 - min_x) // cell)), min(nx - 1, int((x1 - min_x) // cell))
+        j0, j1 = max(0, int((y0 - min_y) // cell)), min(ny - 1, int((y1 - min_y) // cell))
+        for j in range(j0, j1 + 1):
+            for i in range(i0, i1 + 1):
+                yield i, j, (min_x + (i + 0.5) * cell, min_y + (j + 0.5) * cell)
+
+    for centre, radius in circles:
+        cx, cy = plane.to_xy(centre)
+        for i, j, (x, y) in cells_near(cx - radius, cy - radius, cx + radius, cy + radius):
+            if (x - cx) ** 2 + (y - cy) ** 2 <= radius * radius:
+                covered[j][i] = True
+    for line, half in strips:
+        half = max(half, cell / 2)  # a strip thinner than one cell still marks the cells it passes through
+        xy = [plane.to_xy(p) for p in line]
+        for a, b in zip(xy, xy[1:]):
+            for i, j, (x, y) in cells_near(min(a[0], b[0]) - half, min(a[1], b[1]) - half,
+                                           max(a[0], b[0]) + half, max(a[1], b[1]) + half):
+                if not covered[j][i] and _dist_point_segment((x, y), a, b) <= half:
+                    covered[j][i] = True
+
+    inside = covered_inside = 0
+    gaps: list[list[float]] = []
+    for j in range(ny):
+        run_start: int | None = None
+        for i in range(nx + 1):
+            is_gap = False
+            if i < nx:
+                x, y = min_x + (i + 0.5) * cell, min_y + (j + 0.5) * cell
+                if _point_state(ring, (x, y)) != "outside":
+                    inside += 1
+                    if covered[j][i]:
+                        covered_inside += 1
+                    else:
+                        is_gap = True
+            if is_gap and run_start is None:
+                run_start = i
+            elif not is_gap and run_start is not None:
+                sw = plane.to_latlon((min_x + run_start * cell, min_y + j * cell))
+                ne = plane.to_latlon((min_x + i * cell, min_y + (j + 1) * cell))
+                gaps.append([round(sw.lat, 7), round(sw.lon, 7), round(ne.lat, 7), round(ne.lon, 7)])
+                run_start = None
+    percent = round(100.0 * covered_inside / inside, 1) if inside else 0.0
+    return {
+        "cell_size_m": round(cell, 3), "cells_total": nx * ny, "cells_inside": inside,
+        "cells_covered": covered_inside, "percent": percent, "gaps": gaps,
+    }

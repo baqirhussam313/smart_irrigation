@@ -6,6 +6,7 @@ import '../app/theme.dart';
 import '../core/app_exception.dart';
 import '../models/field_map.dart';
 import '../providers/dashboard_provider.dart';
+import '../providers/elements_provider.dart';
 import '../providers/map_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
@@ -126,7 +127,10 @@ class MapScreen extends StatelessWidget {
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.card,
-      onRefresh: provider.refresh,
+      onRefresh: () async {
+        await provider.refresh();
+        if (provider.view == MapView.real && context.mounted) await context.read<ElementsProvider>().load();
+      },
       child: ListView(
         // A drag on the map must not scroll the page under the finger, so the page stays still while editing.
         physics: anyEditing ? const NeverScrollableScrollPhysics() : null,
@@ -199,6 +203,16 @@ class MapScreen extends StatelessWidget {
                 onPressed: provider.beginGeoEdit,
                 icon: const Icon(Icons.edit_location_alt_rounded),
                 label: const Text('تعديل مواقع الحساسات والمضخات'),
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const ValueKey('elements-edit'),
+                onPressed: provider.beginElements,
+                icon: const Icon(Icons.water_drop_outlined),
+                label: const Text('عناصر الري: المرشّات وخطوط التقطير'),
               ),
             ),
             Align(

@@ -34,6 +34,10 @@ from models import (
     ActivePlantRequest,
     Alert,
     BoundaryPreview,
+    ElementCreate,
+    ElementUpdate,
+    ElementView,
+    IrrigationPlan,
     BoundaryPreviewRequest,
     BoundarySaveRequest,
     CommandResult,
@@ -95,6 +99,7 @@ from models import (
     ZoneUpdate,
 )
 from boundary import Boundaries, SearchTransport
+from irrigation_elements import IrrigationElements
 from fieldmap import FieldMap, Rect
 from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
@@ -145,6 +150,7 @@ def create_app(
     advisor = Advisor(settings, db, clock, audit, gemini_transport, gemini_vision_transport)
     field_map = FieldMap(controller, db, audit, clock)  # display-only layout; the controller never imports it
     boundaries = Boundaries(controller, db, audit, settings, geo_search_transport)  # display and estimates only
+    elements = IrrigationElements(controller, db, audit)  # advisory estimates only; nothing imports it
     leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
@@ -201,6 +207,7 @@ def create_app(
     app.state.audit = audit
     app.state.advisor = advisor
     app.state.boundaries = boundaries
+    app.state.elements = elements
 
     # ------------------------------------------------------------ middleware
 
@@ -647,6 +654,35 @@ def create_app(
     @api.put("/map/geo-layout", response_model=GeoLayoutResult)
     def put_geo_layout(body: GeoLayoutBatch, request: Request) -> dict:
         return boundaries.set_geo_layout(body.sensors, body.pumps, "admin", client_ip(request))
+
+    # --- irrigation elements: sprinklers and drip lines drawn on the land (advisory estimates, never a pump command)
+
+    @api.get("/zones/{zone_id}/irrigation-elements", response_model=list[ElementView])
+    def list_elements(zone_id: int = Path(ge=1)) -> list[dict]:
+        return elements.list(zone_id)
+
+    @api.post("/zones/{zone_id}/irrigation-elements", response_model=ElementView, status_code=201)
+    def create_element(body: ElementCreate, request: Request, zone_id: int = Path(ge=1)) -> dict:
+        return elements.create(zone_id, body, "admin", client_ip(request))
+
+    @api.patch("/irrigation-elements/{element_id}", response_model=ElementView)
+    def update_element(body: ElementUpdate, request: Request, element_id: int = Path(ge=1)) -> dict:
+        return elements.update(element_id, body, "admin", client_ip(request))
+
+    @api.delete("/irrigation-elements/{element_id}")
+    def delete_element(request: Request, element_id: int = Path(ge=1)) -> dict:
+        return elements.delete(element_id, "admin", client_ip(request))
+
+    @api.get("/zones/{zone_id}/irrigation-plan", response_model=IrrigationPlan)
+    async def zone_irrigation_plan(zone_id: int = Path(ge=1)) -> dict:
+        controller.require_zone(zone_id)
+        await refresh_weather()  # ET0 for the daily water need
+        return await run_in_threadpool(elements.plan, zone_id)
+
+    @api.get("/irrigation-plans", response_model=list[IrrigationPlan])
+    async def irrigation_plans() -> list[dict]:
+        await refresh_weather()
+        return await run_in_threadpool(elements.plans)
 
     @api.post("/geo/search", response_model=PlaceSearchResponse)
     def search_places(body: PlaceSearchRequest) -> dict:

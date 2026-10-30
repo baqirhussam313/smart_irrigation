@@ -12,6 +12,7 @@ import '../models/boundary.dart';
 import '../models/device.dart';
 import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
+import '../models/irrigation_elements.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -43,6 +44,15 @@ abstract interface class IrrigationApi {
   Future<Result<WeeklyStats>> getStats(StatsRange range, {int? zoneId});
   Future<Result<WeatherInfo>> getWeather();
   Future<Result<CommandResult>> setWeatherSync(bool enabled);
+
+  // Irrigation elements drawn on the real map. Advisory estimates only: nothing here reaches a pump or a decision.
+  Future<Result<List<IrrigationPlan>>> getIrrigationPlans();
+  Future<Result<IrrigationPlan>> getIrrigationPlan(int zoneId);
+  Future<Result<IrrigationElement>> createElement(int zoneId, ElementDraft draft);
+
+  /// Only the fields set in [changes] are sent.
+  Future<Result<IrrigationElement>> updateElement(int elementId, ElementDraft changes);
+  Future<Result<bool>> deleteElement(int elementId);
 
   /// The global location used for weather and irrigation timing (Baghdad until the user sets one).
   Future<Result<AppLocation>> getLocation();
@@ -266,6 +276,28 @@ class ApiService implements IrrigationApi {
   @override
   Future<Result<WeatherInfo>> getWeather() async =>
       _parse(await _http.get('/api/weather'), WeatherInfo.fromJson);
+
+  @override
+  Future<Result<List<IrrigationPlan>>> getIrrigationPlans() async =>
+      _parseList(await _http.get('/api/irrigation-plans'), IrrigationPlan.fromJson);
+
+  @override
+  Future<Result<IrrigationPlan>> getIrrigationPlan(int zoneId) async =>
+      _parse(await _http.get('/api/zones/$zoneId/irrigation-plan'), IrrigationPlan.fromJson);
+
+  @override
+  Future<Result<IrrigationElement>> createElement(int zoneId, ElementDraft draft) async =>
+      _parse(await _http.post('/api/zones/$zoneId/irrigation-elements', body: draft.toJson()), IrrigationElement.fromJson);
+
+  @override
+  Future<Result<IrrigationElement>> updateElement(int elementId, ElementDraft changes) async => _parse(
+        await _http.patch('/api/irrigation-elements/$elementId', body: changes.toJson(includeKind: false)),
+        IrrigationElement.fromJson,
+      );
+
+  @override
+  Future<Result<bool>> deleteElement(int elementId) async =>
+      _parse(await _http.delete('/api/irrigation-elements/$elementId'), (_) => true);
 
   @override
   Future<Result<CommandResult>> setWeatherSync(bool enabled) async => _parse(
