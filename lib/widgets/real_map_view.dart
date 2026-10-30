@@ -153,6 +153,7 @@ class _RealMapViewState extends State<RealMapView> {
     final all = [for (final z in zones) ...z.boundary!.map(_ll)];
     final editing = provider.geoEditing;
     final aerial = provider.aerial;
+    final total = [for (final z in zones) ..._itemsOf(z)].length;
     final unplaced = [
       for (final z in zones)
         for (final item in _itemsOf(z))
@@ -211,8 +212,8 @@ class _RealMapViewState extends State<RealMapView> {
                   maxNativeZoom: 19,
                 ),
                 if (aerial != null) _aerialLayer(aerial),
-                PolygonLayer(polygons: [for (final z in zones) _polygon(z)]),
-                MarkerLayer(markers: [for (final z in zones) _label(z, provider)]),
+                PolygonLayer(polygons: [for (final z in zones) _polygon(z, editing)]),
+                MarkerLayer(markers: [for (final z in zones) _label(z, provider, editing)]),
                 MarkerLayer(
                   markers: [
                     for (final z in zones)
@@ -225,7 +226,8 @@ class _RealMapViewState extends State<RealMapView> {
             ),
           ),
         ),
-        if (editing) _Tray(items: unplaced, selected: _placing, onPick: (i) => setState(() => _placing = i)),
+        if (editing)
+          _Tray(items: unplaced, total: total, selected: _placing, onPick: (i) => setState(() => _placing = i)),
         if (!editing && unplaced.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -257,25 +259,29 @@ class _RealMapViewState extends State<RealMapView> {
     );
   }
 
-  Polygon _polygon(MapZoneItem z) {
+  /// The zone's real land. While editing the outline is bold and the fill light, so the shape you must stay inside
+  /// is always clear and the map underneath stays readable.
+  Polygon _polygon(MapZoneItem z, bool editing) {
     final color = moistureColor(z.moistureState);
     final stopped = z.emergencyStop.active;
     return Polygon(
       points: [for (final p in z.boundary!) _ll(p)],
-      color: (stopped ? AppColors.danger : color).withValues(alpha: 0.25),
-      borderColor: stopped ? AppColors.danger : (z.criticalAlert ? AppColors.warning : color),
-      borderStrokeWidth: stopped || z.criticalAlert ? 4 : 2.5,
+      color: (stopped ? AppColors.danger : color).withValues(alpha: editing ? 0.14 : 0.25),
+      borderColor: stopped ? AppColors.danger : (editing ? AppColors.accent : (z.criticalAlert ? AppColors.warning : color)),
+      borderStrokeWidth: editing ? 4 : (stopped || z.criticalAlert ? 4 : 2.5),
     );
   }
 
-  Marker _label(MapZoneItem z, MapProvider provider) {
+  Marker _label(MapZoneItem z, MapProvider provider, bool editing) {
     final centre = z.center ?? z.boundary!.first;
     final stopped = z.emergencyStop.active;
     return Marker(
       point: _ll(centre),
-      width: 140,
+      width: editing ? 100 : 140,
       height: 30,
-      child: GestureDetector(
+      child: IgnorePointer(
+        ignoring: editing, // while editing, a tap in the middle of the land places an item; it never opens the zone
+        child: GestureDetector(
         key: ValueKey('real-zone-${z.zoneId}'),
         onTap: provider.anyEditing ? null : () => widget.onOpenZone(z.zoneId),
         child: Container(
@@ -292,6 +298,7 @@ class _RealMapViewState extends State<RealMapView> {
               Flexible(child: Text(z.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -380,44 +387,62 @@ class _RealMapViewState extends State<RealMapView> {
   }
 }
 
-/// Sensors and pumps that have no real position yet: pick one, then tap the map inside its zone's land.
+/// The fixed instructions of "edit positions" and the sensors and pumps that have no real position yet: pick one,
+/// then tap the map inside its zone's land.
 class _Tray extends StatelessWidget {
-  const _Tray({required this.items, required this.selected, required this.onPick});
+  const _Tray({required this.items, required this.total, required this.selected, required this.onPick});
 
   final List<_Item> items;
+  final int total;
   final _Item? selected;
   final ValueChanged<_Item> onPick;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              items.isEmpty
-                  ? 'كل الحساسات والمضخات موضوعة. اسحب أي رمز لتغيير موقعه داخل حدود مجموعته.'
-                  : 'اختر عنصراً غير موضوع ثم اضغط على الخريطة داخل حدود مجموعته. اسحب الرموز الموضوعة لتحريكها.',
-              key: const ValueKey('real-edit-hint'),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.accent),
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.accent.withValues(alpha: 0.08),
+        borderRadius: AppDecorations.radiusSmall,
+        border: Border.all(color: AppColors.accent.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'تعديل المواقع: اختر عنصراً من الشريط ثم اضغط داخل الأرض. اسحب الرموز الموضوعة لتحريكها، ولا يُقبل موقع خارج الحدود.',
+            key: const ValueKey('real-edit-hint'),
+            style: textTheme.bodySmall?.copyWith(color: AppColors.accent, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            items.isEmpty ? 'كل العناصر موضوعة ($total من $total).' : 'غير موضوعة: ${items.length} من $total',
+            key: const ValueKey('real-unplaced-count'),
+            style: textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: items.isEmpty ? AppColors.accent : AppColors.warning,
             ),
-            if (items.isNotEmpty)
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final item in items)
-                    ChoiceChip(
-                      key: ValueKey('real-place-${item.key}'),
-                      avatar: Icon(item.sensor != null ? Icons.sensors_rounded : Icons.water_drop_outlined, size: 16),
-                      label: Text('${item.name} · ${item.zone.name}'),
-                      selected: selected?.key == item.key,
-                      onSelected: (_) => onPick(item),
-                    ),
-                ],
-              ),
-          ],
-        ),
-      );
+          ),
+          if (items.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final item in items)
+                  ChoiceChip(
+                    key: ValueKey('real-place-${item.key}'),
+                    avatar: Icon(item.sensor != null ? Icons.sensors_rounded : Icons.water_drop_outlined, size: 16),
+                    label: Text('${item.name} · ${item.zone.name}'),
+                    selected: selected?.key == item.key,
+                    onSelected: (_) => onPick(item),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Opacity, quarter-turn buttons, save and cancel while the aerial photo's corners are being pinned.

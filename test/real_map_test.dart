@@ -410,7 +410,7 @@ void main() {
       await _settle(tester, 4);
       expect(find.byKey(const ValueKey('field-map-canvas')), findsOneWidget);
       expect(find.byKey(const ValueKey('real-map')), findsNothing);
-      await tester.tap(find.text('الخريطة الحقيقية'));
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('map-view-toggle')), matching: find.text('الخريطة الحقيقية')));
       await _settle(tester, 4);
       expect(find.byKey(const ValueKey('real-map')), findsOneWidget);
     });
@@ -495,7 +495,7 @@ void main() {
       expect(find.byKey(const ValueKey('real-map')), findsNothing);
       expect(find.textContaining('عدنا إلى المخطط 2D'), findsOneWidget);
       expect(_provider(tester).view, MapView.plan);
-      await tester.tap(find.text('الخريطة الحقيقية')); // a manual switch is always possible: it tries again
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('map-view-toggle')), matching: find.text('الخريطة الحقيقية'))); // a manual switch is always possible: it tries again
       await tester.pump();
       expect(find.byKey(const ValueKey('real-map')), findsOneWidget);
       await _settle(tester, 6); // the tiles still cannot load, so it goes back again
@@ -519,6 +519,78 @@ void main() {
       expect(_provider(tester).view, MapView.real); // the work is kept
       expect(_provider(tester).geoEditing, isTrue);
       expect(find.byKey(const ValueKey('geo-save')), findsOneWidget);
+    });
+
+    testWidgets('the 2D plan of a zone that has a boundary says it is approximate and switches in one tap', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      await _openMap(tester);
+      expect(find.byKey(const ValueKey('plan-approx-banner')), findsNothing); // the real map is already shown
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('map-view-toggle')), matching: find.text('المخطط')));
+      await _settle(tester, 4);
+      expect(find.byKey(const ValueKey('field-map-canvas')), findsOneWidget);
+      expect(find.text('هذا مخطط تقريبي. بدّل إلى الخريطة الحقيقية لوضع الحساسات والمضخات بدقة على أرضك.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('plan-switch-real')));
+      await _settle(tester, 4);
+      expect(find.byKey(const ValueKey('real-map')), findsOneWidget);
+      expect(find.byKey(const ValueKey('plan-approx-banner')), findsNothing);
+    });
+
+    testWidgets('the approximate-plan banner does not show without a boundary or while the plan is being edited', (tester) async {
+      await _boot(tester);
+      await _openMap(tester);
+      expect(find.byKey(const ValueKey('plan-approx-banner')), findsNothing); // no zone has a boundary
+      await _drawMainZone();
+      _provider(tester).showPlan();
+      await _provider(tester).refresh();
+      await _settle(tester, 4);
+      expect(find.byKey(const ValueKey('plan-approx-banner')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('map-edit')));
+      await _settle(tester, 2);
+      expect(find.byKey(const ValueKey('plan-approx-banner')), findsNothing);
+    });
+
+    testWidgets('the real map has a clearly labelled button for editing positions; the plan does not', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      await _openMap(tester);
+      final button = find.byKey(const ValueKey('geo-edit'));
+      expect(button, findsOneWidget);
+      expect(find.descendant(of: button, matching: find.text('تعديل مواقع الحساسات والمضخات')), findsOneWidget);
+      expect(find.byKey(const ValueKey('aerial-open')), findsOneWidget);
+      _provider(tester).showPlan();
+      await _settle(tester, 2);
+      expect(find.byKey(const ValueKey('geo-edit')), findsNothing);
+    });
+
+    testWidgets('edit positions: fixed instructions, a clear unplaced counter and the true polygon stay visible', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      final zone = await _mainZone();
+      final total = zone.sensors.length + zone.pumps.length;
+      await _openMap(tester);
+      await tester.tap(find.byKey(const ValueKey('geo-edit')));
+      await _settle(tester, 4);
+      expect(find.textContaining('اختر عنصراً من الشريط ثم اضغط داخل الأرض'), findsOneWidget);
+      expect(find.text('غير موضوعة: $total من $total'), findsOneWidget);
+      final layer = tester.widget<PolygonLayer>(find.byType(PolygonLayer));
+      expect(layer.polygons, hasLength(1));
+      expect(layer.polygons.single.points, hasLength(4)); // the real shape of the land, not a box
+      expect(layer.polygons.single.borderStrokeWidth, 4);
+      final provider = _provider(tester);
+      provider.placeSensor(provider.map!.zones.first, provider.map!.zones.first.sensors.first, baghdad);
+      await _settle(tester, 2);
+      expect(find.text('غير موضوعة: ${total - 1} من $total'), findsOneWidget);
+      expect(find.byType(PolygonLayer), findsOneWidget); // still drawn after placing
+      for (final item in [...provider.map!.zones.first.sensors.skip(1), ...provider.map!.zones.first.pumps]) {
+        if (item is MapSensorItem) {
+          provider.placeSensor(provider.map!.zones.first, item, baghdad);
+        } else if (item is MapPumpItem) {
+          provider.placePump(provider.map!.zones.first, item, baghdad);
+        }
+      }
+      await _settle(tester, 2);
+      expect(find.text('كل العناصر موضوعة ($total من $total).'), findsOneWidget);
     });
 
     testWidgets('the aerial photo is pinned by four corners: overlay, handles, drag, rotate, save', (tester) async {

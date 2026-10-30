@@ -151,19 +151,6 @@ class MapScreen extends StatelessWidget {
                         : const Icon(Icons.check_rounded),
                     label: const Text('حفظ'),
                   ),
-                ] else if (!provider.aerialEditing) ...[
-                  IconButton(
-                    key: const ValueKey('aerial-open'),
-                    tooltip: 'صورة جوية',
-                    onPressed: () => _openAerial(context),
-                    icon: const Icon(Icons.photo_library_outlined),
-                  ),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('geo-edit'),
-                    onPressed: provider.beginGeoEdit,
-                    icon: const Icon(Icons.edit_location_alt_rounded),
-                    label: const Text('تعديل المواقع'),
-                  ),
                 ],
               ] else if (editing) ...[
                 OutlinedButton(
@@ -198,6 +185,31 @@ class MapScreen extends StatelessWidget {
           if (map != null && map.zones.isNotEmpty) ...[
             const SizedBox(height: 8),
             _ViewToggle(provider: provider),
+          ],
+          if (map != null && map.zones.isNotEmpty && !real && provider.hasBoundaries && !anyEditing) ...[
+            const SizedBox(height: 8),
+            _ApproximateBanner(onSwitch: provider.showReal),
+          ],
+          if (map != null && map.zones.isNotEmpty && real && !anyEditing) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const ValueKey('geo-edit'),
+                onPressed: provider.beginGeoEdit,
+                icon: const Icon(Icons.edit_location_alt_rounded),
+                label: const Text('تعديل مواقع الحساسات والمضخات'),
+              ),
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                key: const ValueKey('aerial-open'),
+                onPressed: () => _openAerial(context),
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('صورة جوية للأرض'),
+              ),
+            ),
           ],
           const SizedBox(height: 12),
           if (map == null)
@@ -397,6 +409,42 @@ class _EditHint extends StatelessWidget {
               tooltip: 'صورة الخلفية',
               onPressed: onBackground,
               icon: const Icon(Icons.image_outlined),
+            ),
+          ],
+        ),
+      );
+}
+
+/// Shown on the 2D plan when a zone already has a real boundary: the plan is only a sketch, so say so and offer the
+/// real map in one tap.
+class _ApproximateBanner extends StatelessWidget {
+  const _ApproximateBanner({required this.onSwitch});
+
+  final VoidCallback onSwitch;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('plan-approx-banner'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppColors.warning.withValues(alpha: 0.12),
+          borderRadius: AppDecorations.radiusSmall,
+          border: Border.all(color: AppColors.warning),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'هذا مخطط تقريبي. بدّل إلى الخريطة الحقيقية لوضع الحساسات والمضخات بدقة على أرضك.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              key: const ValueKey('plan-switch-real'),
+              onPressed: onSwitch,
+              icon: const Icon(Icons.public_rounded),
+              label: const Text('الخريطة الحقيقية'),
             ),
           ],
         ),
