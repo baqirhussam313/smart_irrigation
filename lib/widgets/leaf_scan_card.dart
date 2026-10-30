@@ -7,6 +7,7 @@ import '../app/theme.dart';
 import '../core/app_exception.dart';
 import '../models/scan_result.dart';
 import '../providers/plants_provider.dart';
+import 'ai_advice_widgets.dart';
 import 'app_snackbar.dart';
 import 'glow_card.dart';
 
@@ -38,7 +39,8 @@ class LeafScanCard extends StatelessWidget {
     if (file == null) return;
     final bytes = await file.readAsBytes();
     final result = await provider.scan(bytes);
-    if (context.mounted) {
+    // A refused photo is explained inside the card, not as a result; a snackbar only confirms a real diagnosis.
+    if (context.mounted && result.isSuccess) {
       AppSnackbar.result(context, result, onSuccess: (r) => 'اكتمل الفحص: ${r.labelAr}');
     }
   }
@@ -91,16 +93,56 @@ class LeafScanCard extends StatelessWidget {
               ),
             ],
           ),
-          if (provider.scanning) ...[
+          if (provider.scanning) const AiWaitIndicator(text: 'جاري تحليل الصورة'),
+          if (provider.scanError case final error?) ...[
             const SizedBox(height: 14),
-            const LinearProgressIndicator(),
-            const SizedBox(height: 6),
-            Text('جاري تحليل الصورة...', style: textTheme.bodySmall),
+            _ScanRefusal(error: error, image: provider.lastImage),
           ],
           if (scan != null) ...[
             const SizedBox(height: 14),
             _ScanResultView(result: scan, image: provider.lastImage),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The photo gave no diagnosis: no clear leaf, low confidence, advisor off, or a failed call.
+class _ScanRefusal extends StatelessWidget {
+  const _ScanRefusal({required this.error, this.image});
+
+  final AppException error;
+  final Uint8List? image;
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = image;
+    return Container(
+      key: const ValueKey('scan-refusal'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.cardHigh,
+        borderRadius: AppDecorations.radiusSmall,
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (bytes != null)
+            ClipRRect(
+              borderRadius: AppDecorations.radiusSmall,
+              child: Image.memory(bytes, width: 72, height: 72, fit: BoxFit.cover),
+            ),
+          if (bytes != null) const SizedBox(width: 12),
+          const Icon(Icons.info_outline_rounded, color: AppColors.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              advisorErrorText(error),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
         ],
       ),
     );

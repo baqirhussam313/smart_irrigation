@@ -15,6 +15,12 @@ abstract final class EnvConfig {
   static const bool defaultMockMode = true;
 
   static const Duration requestTimeout = Duration(seconds: 8);
+
+  /// One Gemini attempt on the server may take this long (GEMINI_TIMEOUT_SECONDS, default 20).
+  static const int aiAttemptSeconds = 20;
+
+  /// The app waits longer than the server's attempt, so a slow answer is not cut off first. Used only by AI routes.
+  static const Duration aiRequestTimeout = Duration(seconds: aiAttemptSeconds + 10);
   static const Duration pollInterval = Duration(seconds: 5);
   static const int maxUploadBytes = 5 * 1024 * 1024;
   static const String appVersion = '1.0.0';

@@ -165,7 +165,7 @@ def test_generate_stores_pending_and_changes_nothing(make_ai_client):
     assert body["suggested"]["kc"] == 0.8 and len(body["summary_ar"]) <= 300
     assert body["kc_note_ar"] == "اقتراح من الذكاء الاصطناعي، غير موثّق" and "AI suggestion" not in body["kc_note_ar"]
     assert plant_of(c, plant["id"]) == before  # a suggestion alone never changes plant data
-    assert fake.calls[0]["timeout"] == 8.0
+    assert fake.calls[0]["timeout"] == 20.0  # GEMINI_TIMEOUT_SECONDS default
     assert c.get(f"/api/plants/{plant['id']}/advice", headers=ADMIN).json()["id"] == body["id"]
 
 

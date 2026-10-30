@@ -51,6 +51,12 @@ DEFAULT_ESTIMATED_MAX_C = 25.0  # assumed daily maximum when no weather exists a
 WEATHER_RETRY_SECONDS = 60  # after a failed fetch, wait this long before asking the provider again
 WEATHER_LOG_INTERVAL_SECONDS = 60  # a weather failure is logged at most this often
 
+# Gemini: one attempt may take this long (the hard deadline of a call). The app waits longer than this on AI routes.
+GEMINI_TIMEOUT_SECONDS = 20.0
+# Leaf scan: a result whose confidence is below this is refused, never shown as a diagnosis (a threshold to tune
+# against real photos; 0.6 is a cautious starting value, not a validated one).
+LEAF_MIN_CONFIDENCE = 0.6
+
 _PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "your-api-key", "your-device-token"}
 MIN_SECRET_LENGTH = 24
 
@@ -130,7 +136,7 @@ class Settings:
     # Optional Gemini advisor (text and suggestions only). Empty key = every advisor feature is disabled.
     gemini_api_key: str = field(default="", repr=False)
     gemini_model: str = "gemini-3.5-flash-lite"
-    gemini_timeout_seconds: float = 8.0
+    gemini_timeout_seconds: float = GEMINI_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
         self.validate()
@@ -191,5 +197,5 @@ class Settings:
             enable_docs=_env_bool("ENABLE_DOCS", True),
             gemini_api_key=_clean_optional_key(os.getenv("GEMINI_API_KEY")),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
-            gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", 8.0),
+            gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS),
         )

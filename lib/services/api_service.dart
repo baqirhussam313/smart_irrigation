@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../app/env_config.dart';
 import '../core/app_exception.dart';
 import '../core/http_client.dart';
 import '../core/json.dart';
@@ -260,13 +261,14 @@ class ApiService implements IrrigationApi {
 
   @override
   Future<Result<PlantAdvice>> suggestPlant({required String nameAr, String nameEn = ''}) async => _parse(
-        await _http.post('/api/plants/suggest', body: {'name_ar': nameAr, 'name_en': nameEn}),
+        await _http.post('/api/plants/suggest',
+            body: {'name_ar': nameAr, 'name_en': nameEn}, timeout: EnvConfig.aiRequestTimeout),
         PlantAdvice.fromJson,
       );
 
   @override
   Future<Result<PlantAdvice>> generatePlantAdvice(String plantId) async =>
-      _parse(await _http.post('/api/plants/$plantId/advice/generate'), PlantAdvice.fromJson);
+      _parse(await _http.post('/api/plants/$plantId/advice/generate', timeout: EnvConfig.aiRequestTimeout), PlantAdvice.fromJson);
 
   @override
   Future<Result<PlantAdvice?>> getPlantAdvice(String plantId) async {
@@ -289,11 +291,12 @@ class ApiService implements IrrigationApi {
 
   @override
   Future<Result<AiExplanation>> getZoneExplanation(int zoneId) async =>
-      _parse(await _http.get('/api/zones/$zoneId/ai-explanation'), AiExplanation.fromJson);
+      _parse(await _http.get('/api/zones/$zoneId/ai-explanation', timeout: EnvConfig.aiRequestTimeout), AiExplanation.fromJson);
 
   @override
   Future<Result<AiReportSummary>> getReportSummary(StatsRange range) async =>
-      _parse(await _http.get('/api/summary/ai-text', query: {'range': range.apiName}), AiReportSummary.fromJson);
+      _parse(await _http.get('/api/summary/ai-text', query: {'range': range.apiName}, timeout: EnvConfig.aiRequestTimeout),
+          AiReportSummary.fromJson);
 
   @override
   Future<Result<List<Alert>>> getAlerts() async =>
@@ -323,6 +326,7 @@ class ApiService implements IrrigationApi {
       filename: filename,
       contentType: contentType,
       fields: {'plant_id': ?plantId},
+      timeout: EnvConfig.aiRequestTimeout,
     );
     return _parse(raw, ScanResult.fromJson);
   }

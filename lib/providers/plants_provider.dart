@@ -22,6 +22,7 @@ class PlantsProvider extends ChangeNotifier {
   AppException? _error;
   bool _scanning = false;
   ScanResult? _lastScan;
+  AppException? _scanError;
   Uint8List? _lastImage;
   bool _disposed = false;
 
@@ -30,6 +31,9 @@ class PlantsProvider extends ChangeNotifier {
   AppException? get error => _error;
   bool get scanning => _scanning;
   ScanResult? get lastScan => _lastScan;
+
+  /// Why the last photo gave no diagnosis (for example "no clear leaf in the photo"). Never shown as a result.
+  AppException? get scanError => _scanError;
   Uint8List? get lastImage => _lastImage;
 
   Plant? plantById(String? id) {
@@ -46,6 +50,7 @@ class PlantsProvider extends ChangeNotifier {
   void _onApiChanged() {
     _plants = const [];
     _lastScan = null;
+    _scanError = null;
     _lastImage = null;
     load();
   }
@@ -102,6 +107,7 @@ class PlantsProvider extends ChangeNotifier {
     _scanning = true;
     _lastImage = bytes;
     _lastScan = null;
+    _scanError = null;
     _notify();
     final result = await _locator.api.scanLeaf(
       bytes,
@@ -109,7 +115,12 @@ class PlantsProvider extends ChangeNotifier {
       contentType: type,
       plantId: plantId,
     );
-    if (result case Success(:final value)) _lastScan = value;
+    switch (result) {
+      case Success(:final value):
+        _lastScan = value;
+      case Failure(:final error):
+        _scanError = error;
+    }
     _scanning = false;
     _notify();
     return result;

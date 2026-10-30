@@ -1347,38 +1347,13 @@ class MockApiService implements IrrigationApi {
       return _refuse(const AppException(AppErrorType.validation, 'حجم الصورة أكبر من 5 ميغابايت.', statusCode: 413));
     }
     await Future<void>.delayed(latency * 3);
-    var hash = 0;
-    for (var i = 0; i < bytes.length; i += max(1, bytes.length ~/ 4096)) {
-      hash = (hash * 31 + bytes[i]) & 0x7fffffff;
-    }
-    const catalog = [
-      ('healthy', 'ورقة سليمة', 'none', true, ['لا توجد علامات مرض. استمر على جدول الري والتسميد الحالي.']),
-      ('powdery_mildew', 'البياض الدقيقي', 'medium', false, [
-        'أزل الأوراق المصابة وتخلص منها بعيداً عن الحديقة.',
-        'حسّن التهوية بين النباتات وتجنب رش الماء على الأوراق.',
-      ]),
-      ('black_spot', 'التبقع الأسود', 'high', false, [
-        'اقطع الأفرع المصابة بأدوات معقمة.',
-        'رش مبيداً فطرياً نحاسياً كل 7–10 أيام.',
-      ]),
-      ('chlorosis', 'اصفرار (نقص عناصر)', 'low', false, [
-        'افحص قيم النيتروجين والحديد في التربة.',
-        'طبّق جرعة سماد متوازنة عبر نظام التسميد.',
-      ]),
-    ];
-    final pick = catalog[hash % 10 < 4 ? 0 : 1 + hash % (catalog.length - 1)];
-    return Result.success(ScanResult(
-      diagnosisId: hash.toRadixString(16).padLeft(12, '0'),
-      label: pick.$1,
-      labelAr: pick.$2,
-      confidence: 0.72 + (hash % 25) / 100,
-      severity: pick.$3,
-      healthy: pick.$4,
-      recommendations: pick.$5,
-      plantId: plantId,
-      model: 'in-app-mock',
-      isMock: true,
-      analyzedAt: _clock(),
+    // The in-app simulation cannot tell a leaf from anything else, so it must not invent a diagnosis
+    // (it once called a photo of a person a healthy leaf). The real scan runs on the server through Gemini.
+    return _refuse(const AppException(
+      AppErrorType.refused,
+      'فحص الأوراق غير متاح في وضع المحاكاة. اتصل بالخادم مع تفعيل المستشار لتحليل الصورة.',
+      code: 'scan_unavailable',
+      statusCode: 503,
     ));
   }
 

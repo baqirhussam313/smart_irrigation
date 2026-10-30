@@ -45,7 +45,7 @@ Rate limit, except `POST /api/pump/stop-all` which is never limited: a request w
 | 409 | safety refusal: `device_offline`, `cooldown_active`, `daily_cap_reached`, `reservoir_low`, `auto_mode_active`; conflicts: `zone_name_taken`, `pump_already_assigned`, `sensor_already_assigned`, `not_mock_mode` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` |
-| 422 | `validation_error` (with `fields: [{field, type, message}]`), `pump_id_required`, `simulation_unavailable` |
+| 422 | `validation_error` (with `fields: [{field, type, message}]`), `pump_id_required`, `simulation_unavailable`, `not_a_leaf` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` (with `incident` id; no stack trace) |
 
@@ -300,11 +300,13 @@ Dismisses an alert (`id` = 12 hex chars).
 
 ### `POST /api/scan`
 `multipart/form-data`: `image` (JPEG or PNG, ≤ 5 MB; checked by content type **and** magic bytes) and optional `plant_id` (a plant or template id).
+The photo is analysed by Gemini (needs `GEMINI_API_KEY`; same timeout as the advisor, 20 s per attempt). It is held in memory for that one call and is never written to disk or to the database; the logs record only its size and type.
 ```json
 {"diagnosis_id": "...", "label": "powdery_mildew", "label_ar": "البياض الدقيقي", "confidence": 0.84,
  "severity": "none|low|medium|high", "healthy": false, "recommendations_ar": ["..."],
- "plant_id": "damask_rose", "model": "mock-leaf-v1", "is_mock": true, "analyzed_at": "..."}
+ "plant_id": "damask_rose", "model": "gemini-3.5-flash-lite", "is_mock": false, "analyzed_at": "..."}
 ```
+Gemini must answer with `is_plant_leaf`, `confidence` (0..1), `label` and `severity` (validated with Pydantic). The server **refuses** the photo with `422 not_a_leaf` ("الصورة لا تحتوي ورقة نبات واضحة، صوّر الورقة عن قرب") when `is_plant_leaf` is false, the label is `not_a_leaf`, or `confidence` is below `LEAF_MIN_CONFIDENCE` (`config.py`, 0.6, a starting value to tune on real photos). `is_plant_leaf=false` wins over any other field, so a photo that is not a leaf is never reported as a healthy leaf. Labels: `healthy`, `powdery_mildew`, `black_spot`, `leaf_rust`, `chlorosis`, `aphids`, `other_disease`; the Arabic name and recommendations come from a fixed catalog, not from the model. An invalid or inconsistent answer (for example `healthy` with severity `high`), a timeout or a network error answers `503 scan_unavailable`; no key answers `503 advisor_disabled`. The scan has no 24 hour quota, so a failure uses nothing up.
 
 Every command (`/mode`, `/pump*`, `/plants*`, `/zones*`, `/devices`, `/sensors`, `/pumps*`, `/settings/weather`, `/alerts/*/ack`, `/scan`, `/system/*`, `/mock/scenario`) and every AI or safety action is written to the audit log. Tokens are never logged.
 
@@ -314,7 +316,7 @@ Explanations and *pending* suggestions only. The advisor module is never importe
 engine, and nothing it returns reaches a decision or a pump command (a test checks this statically).
 `GEMINI_API_KEY` comes from `backend/.env` and is optional: without it every endpoint below answers
 `503 advisor_disabled` ("المستشار غير مفعّل") except `GET /api/summary/ai-text`, which returns the static template text.
-The model name is `GEMINI_MODEL` (default `gemini-3.5-flash-lite`); calls time out after 8 s (`GEMINI_TIMEOUT_SECONDS`).
+The model name is `GEMINI_MODEL` (default `gemini-3.5-flash-lite`); calls time out after 20 s per attempt (`GEMINI_TIMEOUT_SECONDS`, default `GEMINI_TIMEOUT_SECONDS` in `config.py`; one attempt, a hard deadline). The app waits up to 30 s on AI routes and shows a progress bar with "قد يستغرق حتى 20 ثانية". Only successful calls count against the 24 h quotas (`ai_calls` rows with status `ok`); a timeout, network error or invalid answer uses none.
 Any failure, invalid JSON or out-of-range value falls back to a static Arabic message (`source: "template"`).
 Only the plant name, zone settings (irrigation type, area) and aggregated numbers are sent, coordinates rounded to one decimal.
 Every call is logged to the `ai_calls` table (feature, short input summary, status), never the key or the response.

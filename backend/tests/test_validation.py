@@ -101,24 +101,6 @@ def test_reboot_and_sync_require_confirmation(client):
     assert client.post("/api/system/sync", json={"confirm": True}, headers=ADMIN).status_code == 200
 
 
-def test_scan_accepts_png_and_jpeg(client):
-    for name, data, mime in (("leaf.png", PNG_BYTES, "image/png"), ("leaf.jpg", JPEG_BYTES, "image/jpeg")):
-        response = client.post(
-            "/api/scan", files={"image": (name, io.BytesIO(data), mime)}, data={"plant_id": "jasmine"}, headers=ADMIN
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert body["is_mock"] is True
-        assert body["plant_id"] == "jasmine"
-        assert 0 < body["confidence"] <= 1
-
-
-def test_scan_is_deterministic(client):
-    first = client.post("/api/scan", files={"image": ("a.png", PNG_BYTES, "image/png")}, headers=ADMIN).json()
-    second = client.post("/api/scan", files={"image": ("b.png", PNG_BYTES, "image/png")}, headers=ADMIN).json()
-    assert first["label"] == second["label"]
-
-
 def test_scan_rejects_wrong_content_type(client):
     response = client.post("/api/scan", files={"image": ("x.gif", b"GIF89a....", "image/gif")}, headers=ADMIN)
     assert response.status_code == 415

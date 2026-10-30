@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:smart_irrigation/app/env_config.dart';
 import 'package:smart_irrigation/core/http_client.dart';
 import 'package:smart_irrigation/services/api_service.dart';
 import 'package:smart_irrigation/app/app.dart';
@@ -215,5 +217,51 @@ void main() {
     final text = (await api.getReportSummary(StatsRange.weekly)).valueOrNull!;
     expect(text.textAr, isNotEmpty);
     expect(text.range, StatsRange.weekly);
+  });
+
+  group('AI waiting and the leaf scan', () {
+    test('AI routes wait longer than the 20 s server attempt, ordinary routes keep 8 s', () {
+      expect(EnvConfig.requestTimeout, const Duration(seconds: 8));
+      expect(EnvConfig.aiAttemptSeconds, 20);
+      expect(EnvConfig.aiRequestTimeout.inSeconds, greaterThan(EnvConfig.aiAttemptSeconds));
+    });
+
+    test('a per-call timeout overrides the default, and the timeout message names the real limit', () async {
+      final client = MockClient((request) async {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        return http.Response('{"ok": true}', 200);
+      });
+      final http0 = ApiHttpClient(
+        baseUrl: () => 'http://10.0.2.2:8000',
+        apiKey: () async => 'k' * 30,
+        client: client,
+        timeout: const Duration(milliseconds: 50),
+      );
+      expect((await http0.post('/api/x')).errorOrNull?.type, AppErrorType.timeout);
+      expect((await http0.post('/api/x', timeout: const Duration(seconds: 2))).isSuccess, isTrue);
+      expect(AppException.timeout(30).message, contains('30'));
+      expect(AppException.timeout(30).message, isNot(contains('8')));
+    });
+
+    test('a photo with no clear leaf is a validation failure carrying the server message, never a diagnosis', () async {
+      const message = 'الصورة لا تحتوي ورقة نبات واضحة، صوّر الورقة عن قرب';
+      final client = MockClient((request) async => http.Response(
+            jsonEncode({'error': {'code': 'not_a_leaf', 'message': message}}),
+            422,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ));
+      final api = ApiService(ApiHttpClient(baseUrl: () => 'http://10.0.2.2:8000', apiKey: () async => 'k' * 30, client: client));
+      final result = await api.scanLeaf(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0]), filename: 'leaf.jpg', contentType: 'image/jpeg');
+      expect(result.isSuccess, isFalse);
+      expect(result.errorOrNull!.code, 'not_a_leaf');
+      expect(result.errorOrNull!.message, message);
+    });
+
+    test('mock mode refuses to diagnose instead of calling any photo a healthy leaf', () async {
+      final api = MockApiService(latency: Duration.zero);
+      final result = await api.scanLeaf(Uint8List.fromList([0xFF, 0xD8, 0xFF, 1, 2, 3]), filename: 'a.jpg', contentType: 'image/jpeg');
+      expect(result.isSuccess, isFalse);
+      expect(result.errorOrNull!.code, 'scan_unavailable');
+    });
   });
 }

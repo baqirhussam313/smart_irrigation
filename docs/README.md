@@ -30,7 +30,7 @@ smart_irrigation/
 │   ├── water.py         daily water need from ET0, Kc, area and efficiency
 │   ├── mock_device.py   simulated sensors and anomaly scenarios
 │   ├── weather.py       Open-Meteo client (weather + ET0) with 15 min cache
-│   ├── scanner.py       leaf-disease classifier interface + mock model
+│   ├── scanner.py       leaf-disease classifier interface, Gemini classifier, test-only mock
 │   ├── stats.py         statistics and the single water-saved calculation
 │   └── tests/           pytest suite
 └── docs/                this file and API.md
@@ -311,7 +311,7 @@ The "water saved" counter compares actual use with a fixed schedule of
 - A pump that was running when the server stopped is stopped on restart (`server_restart`) rather than resumed. The mock simulation itself restarts from its default values.
 - Zones, devices, pumps and sensors can be created and edited but not deleted through the API yet.
 - The rate limiter and the pump safety engine are per process: run uvicorn with one worker.
-- The leaf scanner returns mock results until a real model is plugged in.
+- The leaf scanner needs the Gemini key (`GEMINI_API_KEY`). The hash-based mock cannot tell a leaf from anything else, so it is used only by tests that inject it; without a key `POST /api/scan` answers `503 advisor_disabled`.
 - The device must enforce `*_remaining_seconds` locally as a hard stop in case it loses contact with the server.
 - Upload size is checked from `Content-Length` and while reading the file. A reverse proxy should also cap request bodies.
 - Arabic font: Tajawal is bundled. google_fonts loads it from assets, so no network is needed.

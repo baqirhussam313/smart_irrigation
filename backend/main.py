@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from advisor import DISABLED_MESSAGE_AR, Advisor, Transport
+from advisor import DISABLED_MESSAGE_AR, Advisor, Transport, VisionTransport
 from config import Settings
 from controller import CommandOutcome, SystemController
 from db import Database
@@ -80,7 +80,7 @@ from models import (
     ZoneInfo,
     ZoneUpdate,
 )
-from scanner import ALLOWED_CONTENT_TYPES, LeafDiseaseClassifier, MockLeafClassifier, detect_image_type
+from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
     API_KEY_HEADER,
     DEVICE_TOKEN_HEADER,
@@ -117,6 +117,7 @@ def create_app(
     weather_fetcher: Fetcher | None = None,
     classifier: LeafDiseaseClassifier | None = None,
     gemini_transport: Transport | None = None,
+    gemini_vision_transport: VisionTransport | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     clock = clock or _utcnow
@@ -124,8 +125,8 @@ def create_app(
     db = Database(settings.db_file)
     weather = WeatherService(settings, clock, weather_fetcher)
     controller = SystemController(settings, clock, weather, audit, db)
-    leaf_classifier: LeafDiseaseClassifier = classifier or MockLeafClassifier()
-    advisor = Advisor(settings, db, clock, audit, gemini_transport)
+    advisor = Advisor(settings, db, clock, audit, gemini_transport, gemini_vision_transport)
+    leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
     limiter = IpRateLimiter(settings.rate_limit, exempt_paths=exempt)
@@ -475,7 +476,13 @@ def create_app(
             raise ApiError(415, "unsupported_media_type", "محتوى الملف ليس صورة JPEG أو PNG صالحة.")
         if plant_id is not None and not await run_in_threadpool(controller.plant_exists, plant_id):
             raise ApiError(404, "plant_not_found", "النبات المطلوب غير موجود.")
-        diagnosis = await run_in_threadpool(leaf_classifier.predict, data, plant_id)
+        if classifier is None:
+            advisor.require_enabled()  # without a key there is no real classifier: say so, never guess
+        try:
+            diagnosis = await run_in_threadpool(leaf_classifier.predict, data, plant_id)
+        except ApiError as exc:
+            audit.log("admin", "leaf_scan", exc.code, ip=client_ip(request), params={"bytes": len(data), "type": detected})
+            raise
         audit.log(
             "admin", "leaf_scan", "ok", ip=client_ip(request),
             params={"bytes": len(data), "type": detected, "label": diagnosis.label},

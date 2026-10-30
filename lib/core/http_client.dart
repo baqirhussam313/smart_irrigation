@@ -12,7 +12,7 @@ import 'result.dart';
 typedef ApiKeyReader = Future<String?> Function();
 
 /// Thin wrapper around package:http.
-/// Adds the API key header, applies the 8 s timeout, decodes JSON and turns
+/// Adds the API key header, applies the request timeout (8 s; AI routes pass a longer one), decodes JSON and turns
 /// every failure into a [Failure] so callers never see an exception.
 class ApiHttpClient {
   ApiHttpClient({
@@ -52,16 +52,17 @@ class ApiHttpClient {
     String path, {
     Map<String, String>? query,
     bool auth = true,
+    Duration? timeout,
   }) async {
     final headers = await _headers(auth: auth);
     return switch (headers) {
       Failure(:final error) => Result.failure(error),
       Success(:final value) =>
-        _send(() => _client.get(_uri(path, query), headers: value)),
+        _send(() => _client.get(_uri(path, query), headers: value), timeout: timeout),
     };
   }
 
-  Future<Result<dynamic>> post(String path, {Object? body}) async {
+  Future<Result<dynamic>> post(String path, {Object? body, Duration? timeout}) async {
     final headers = await _headers(json: true);
     return switch (headers) {
       Failure(:final error) => Result.failure(error),
@@ -71,6 +72,7 @@ class ApiHttpClient {
             headers: value,
             body: jsonEncode(body ?? const <String, dynamic>{}),
           ),
+          timeout: timeout,
         ),
     };
   }
@@ -106,6 +108,7 @@ class ApiHttpClient {
     required String filename,
     required String contentType,
     Map<String, String> fields = const {},
+    Duration? timeout,
   }) async {
     final headers = await _headers();
     if (headers case Failure(:final error)) return Result.failure(error);
@@ -120,18 +123,24 @@ class ApiHttpClient {
           contentType: MediaType.parse(contentType),
         ),
       );
+    final limit = timeout ?? _timeout;
     return _send(() async {
-      final streamed = await _client.send(request).timeout(_timeout);
+      final streamed = await _client.send(request).timeout(limit);
       return http.Response.fromStream(streamed);
-    });
+    }, timeout: limit);
   }
 
-  Future<Result<dynamic>> _send(Future<http.Response> Function() call, {bool allowEmpty = false}) async {
+  Future<Result<dynamic>> _send(
+    Future<http.Response> Function() call, {
+    bool allowEmpty = false,
+    Duration? timeout,
+  }) async {
+    final limit = timeout ?? _timeout;
     final http.Response response;
     try {
-      response = await call().timeout(_timeout);
+      response = await call().timeout(limit);
     } on TimeoutException {
-      return Result.failure(AppException.timeout());
+      return Result.failure(AppException.timeout(limit.inSeconds));
     } on http.ClientException catch (e) {
       debugPrint('HTTP client error: ${e.runtimeType}');
       return Result.failure(AppException.network());

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../app/env_config.dart';
 import '../app/theme.dart';
 import '../core/app_exception.dart';
 import '../models/ai_advice.dart';
@@ -30,6 +31,30 @@ class AiBanner extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(text, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: AppColors.warning)),
+            ),
+          ],
+        ),
+      );
+}
+
+/// Shown while an AI call is running (it may take up to [EnvConfig.aiAttemptSeconds] seconds).
+class AiWaitIndicator extends StatelessWidget {
+  const AiWaitIndicator({super.key, this.text = 'الذكاء الاصطناعي يعمل على طلبك'});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        key: const ValueKey('ai-wait'),
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const LinearProgressIndicator(),
+            const SizedBox(height: 6),
+            Text(
+              '$text… قد يستغرق حتى ${EnvConfig.aiAttemptSeconds} ثانية',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
             ),
           ],
         ),
@@ -142,6 +167,7 @@ class _PlantAdvicePanelState extends State<PlantAdvicePanel> {
               ),
           ],
         ),
+        if (busy) const AiWaitIndicator(text: 'جاري إعداد النصيحة'),
         if (_showNotLinked && !widget.linked)
           Text(
             'اربط هذه النبتة بمجموعة أولاً',
@@ -283,6 +309,7 @@ class ZoneExplanationPanel extends StatelessWidget {
               ),
           ],
         ),
+        if (busy) const AiWaitIndicator(text: 'جاري إعداد الشرح'),
         if (error != null) _AdvisorError(error),
         if (explanation != null) ...[
           const SizedBox(height: 8),

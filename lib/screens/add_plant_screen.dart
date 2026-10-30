@@ -171,6 +171,7 @@ class _AddPlantScreenState extends State<AddPlantScreen> {
                     : const Icon(Icons.auto_awesome_rounded),
                 label: const Text('اقترح قيماً'),
               ),
+              if (_suggesting) const AiWaitIndicator(text: 'جاري إعداد الاقتراح'),
               if (_suggestion != null) ...[
                 const SizedBox(height: 8),
                 const AiBanner(),
