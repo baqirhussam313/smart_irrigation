@@ -474,6 +474,34 @@ def test_emergency_stop_state_survives_a_restart(client, tmp_path, clock):
         again.close()
 
 
+@pytest.mark.parametrize("zone_scoped", [False, True])
+def test_a_failing_meta_write_never_fails_or_undoes_the_emergency_stop(client, monkeypatch, zone_scoped):
+    zone_id = make_zone(client, "فشل الكتابة")["zone"]["zone_id"]
+    other = make_zone(client, "أخرى")["zone"]["zone_id"]
+    assert start(client, zone_id).status_code == 200 and start(client, other).status_code == 200
+    controller = client.app.state.controller
+
+    def broken(key, value):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(controller.store, "meta_set", broken)
+    body = {"zone_id": zone_id} if zone_scoped else None
+    response = client.post("/api/pump/stop-all", json=body, headers=ADMIN) if body else client.post("/api/pump/stop-all", headers=ADMIN)
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    stopped = [zone_id] if zone_scoped else [zone_id, other]
+    for zid in stopped:
+        pump = client.get(f"/api/zones/{zid}/status", headers=ADMIN).json()["pump_list"][0]
+        assert pump["running"] is False and pump["last_stop_reason"] == "emergency_stop"
+        row = client.app.state.db.query_one("SELECT running, last_stop_reason FROM pumps WHERE id = ?", (pump["pump_id"],))
+        assert row["running"] == 0 and row["last_stop_reason"] == "emergency_stop"  # the stop was committed, not rolled back
+    if zone_scoped:
+        still = client.get(f"/api/zones/{other}/status", headers=ADMIN).json()["pump_list"][0]
+        assert still["running"] is True  # a zone stop still touches only that zone
+    client.app.state.audit.close()
+    assert "pump_stop_all" in (Path(client.app.state.settings.log_file)).read_text(encoding="utf-8")
+
+
 def test_emergency_stop_still_stops_the_pump_and_keeps_its_reason(client):
     zone_id = make_zone(client, "سجل")["zone"]["zone_id"]
     assert start(client, zone_id).status_code == 200

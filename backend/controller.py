@@ -857,6 +857,18 @@ class SystemController:
             )
             return outcome
 
+    def _remember_emergency_press(self, zone_id: int | None, now: datetime) -> None:
+        """Records WHEN the emergency button was pressed, only so the field map can show it.
+
+        Best effort by design: the pumps are already stopped and persisted when this runs, so a failed write is
+        logged (class name only) and swallowed. It must never turn a successful emergency stop into an error.
+        """
+        key = EMERGENCY_ALL_META_KEY if zone_id is None else emergency_zone_meta_key(zone_id)
+        try:
+            self.store.meta_set(key, iso(now))
+        except Exception as exc:  # noqa: BLE001 - nothing here may stop the stop
+            logger.warning("emergency press time not recorded (%s)", type(exc).__name__)
+
     def stop_all(self, actor: str, ip: str, zone_id: int | None = None) -> CommandOutcome:
         """Emergency stop: every pump, or only the pumps of one zone. Always allowed."""
         with self.lock, self.db.transaction():
@@ -865,11 +877,10 @@ class SystemController:
             now = self.clock()
             pumps = self.store.list_pumps(zone_id=zone_id)
             stopped = [p["id"] for p in pumps if self._stop_pump(p["id"], now, "emergency_stop")]
-            # Only remembers that the button was pressed (shown on the field map); no limit or rule is touched.
-            self.store.meta_set(EMERGENCY_ALL_META_KEY if zone_id is None else emergency_zone_meta_key(zone_id), iso(now))
             if zone_id is None:
                 self._run_baselines.clear()
             self.audit.log(actor, "pump_stop_all", "ok", ip=ip, params={"stopped": stopped, "zone_id": zone_id})
+            self._remember_emergency_press(zone_id, now)  # last, and it can never undo or fail the stop above
             if zone_id is not None:
                 return CommandOutcome(True, "ok", "تم إيقاف مضخات المجموعة فوراً (إيقاف طوارئ).")
             return CommandOutcome(True, "ok", "تم إيقاف جميع المضخات فوراً (إيقاف طوارئ).")
