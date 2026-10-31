@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../app/theme.dart';
 import '../models/plant.dart';
 import '../models/weekly_stats.dart';
+import '../providers/map_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/zones_provider.dart';
@@ -48,7 +49,11 @@ class StatisticsScreen extends StatelessWidget {
     if (share == null || !context.mounted) return;
     final stats = context.read<StatsProvider>().stats;
     final Plant? plant = context.read<PlantsProvider>().plantById(stats?.activePlantId);
-    final result = await context.read<StatsProvider>().exportReport(share: share, plant: plant);
+    // The user's own aerial photo lives on this device: it is read here (if there is one) for the report's land map.
+    final map = context.read<MapProvider>();
+    await map.loadAerial();
+    if (!context.mounted) return;
+    final result = await context.read<StatsProvider>().exportReport(share: share, plant: plant, aerial: map.aerial);
     if (context.mounted) AppSnackbar.result(context, result, onSuccess: (m) => m);
   }
 

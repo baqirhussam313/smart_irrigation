@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -10,6 +11,7 @@ import '../core/result.dart';
 import '../models/ai_advice.dart';
 import '../models/plant.dart';
 import '../models/weekly_stats.dart';
+import 'report_map.dart';
 
 /// Builds the Arabic "Sustainability Report" PDF and hands it to the OS share/print sheet.
 class ReportService {
@@ -35,15 +37,23 @@ class ReportService {
     required bool mockMode,
     AiReportSummary? summary,
     DateTime? now,
+    ReportMapData? maps,
+    @visibleForTesting bool compress = true,
   }) async {
     try {
       final at = now ?? DateTime.now();
-      final regular = pw.Font.ttf(await _bundle.load('assets/fonts/Tajawal-Regular.ttf'));
+      final regularData = await _bundle.load('assets/fonts/Tajawal-Regular.ttf');
+      final regular = pw.Font.ttf(regularData);
       final bold = pw.Font.ttf(await _bundle.load('assets/fonts/Tajawal-Bold.ttf'));
       final doc = pw.Document(
         title: 'تقرير الاستدامة - نظام الري الذكي المستدام',
         author: 'Smart Irrigation System',
+        compress: compress,
       );
+      // The land maps are drawn from the user's own data only (see report_map.dart): no map tile ever enters the PDF.
+      final mapWidgets = maps == null
+          ? const <pw.Widget>[]
+          : ReportMapBuilder(sectionTitle: _sectionTitle, pdf: doc.document, fontData: regularData).build(maps);
       doc.addPage(
         pw.MultiPage(
           pageFormat: PdfPageFormat.a4,
@@ -91,6 +101,7 @@ class ReportService {
               'المياه الموفرة هي الفرق بين خط الأساس والاستهلاك الفعلي بقرارات الذكاء الاصطناعي.',
               style: const pw.TextStyle(fontSize: 9, color: _grey),
             ),
+            if (mapWidgets.isNotEmpty) ...[pw.SizedBox(height: 18), ...mapWidgets],
           ],
         ),
       );

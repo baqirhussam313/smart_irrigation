@@ -385,6 +385,12 @@ Create a sprinkler: `{"kind": "sprinkler", "center": {"latitude", "longitude"}, 
 * If the sum of the elements' flow differs by more than 10 % from the pump's `flow_liters_per_minute`, `pump_flow_note_ar` explains it (and says the pump flow may be an unmeasured estimate); **nothing is changed**.
 * `coverage` samples a grid over the land of **at most 10,000 cells** (cell size adapts to the area): `percent` is the share of cells whose centre is inside a sprinkler circle or a drip strip (a strip counts at least one cell wide). `gaps` are row runs `[south, west, north, east]` in degrees of the cells nothing reaches. It is an estimate, not a measurement.
 
+## Map snapshot in the PDF report, and "my location" (app only, no new endpoint)
+
+The sustainability PDF gets a **land map section**, drawn by the app (`lib/services/report_map.dart`) from read-only calls it already had: `GET /api/map`, `GET /api/irrigation-plans` and `GET /api/zones/{id}/moisture-heatmap` (one per zone with a boundary; the heat map call is audited with counts only, as always). The picture is the zone's polygon, the sensors and pumps whose real position is inside it, sprinkler circles, drip lines and the moisture estimate when it is available, on a plain white background with a colour key and an approximate scale bar in metres. **No OpenStreetMap tile is ever fetched, copied or embedded**, no raw coordinate is printed, and the section always says *"مخطط مرسوم من بيانات المستخدم، وليس صورة أقمار صناعية."* The user's own aerial photo is added only if they uploaded one (it lives on the device and is read from there). A zone without a boundary is named in one line instead; if the map data cannot be loaded the report says so and still builds. It works in mock and real mode. Nothing here starts, stops or limits a pump or changes a decision, and `GET /api/summary/ai-text` (the AI paragraph) is still asked with the range only: Gemini receives no geometry.
+
+**"موقعي الحالي"** on the real map shows the device's position as a dot. The permission is asked when the button is pressed, never on opening the screen. The position stays in the app's memory: it is not saved, logged or sent to the server or any service, and it never changes the system location (`PUT /api/settings/location` is a separate, explicit action). On the web the browser needs `localhost` or HTTPS, and the failure message says so.
+
 ## Weather, alerts, scanner (`X-API-Key`)
 
 ### `GET /api/weather?zone_id=`

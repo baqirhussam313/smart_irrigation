@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 
+import '../core/aerial.dart';
 import '../core/app_exception.dart';
 import '../core/result.dart';
+import '../models/irrigation_elements.dart';
 import '../models/plant.dart';
 import '../models/weekly_stats.dart';
+import '../services/report_map.dart';
 import '../services/service_locator.dart';
 
 /// Statistics screen state and the sustainability PDF export.
@@ -77,8 +80,33 @@ class StatsProvider extends ChangeNotifier {
     _notify();
   }
 
-  /// Builds the PDF, then shares it (share = true) or opens the print / save-as dialog.
-  Future<Result<String>> exportReport({required bool share, Plant? plant}) async {
+  /// What the report's land maps are drawn from: every zone with a boundary, its irrigation plan and, when there are
+  /// enough sensors, its moisture estimate. Read-only calls; a failure leaves a clear line in the report instead of
+  /// failing it. Nothing from here is ever sent to the AI advisor.
+  Future<ReportMapData> _loadMaps(AerialImage? aerial) async {
+    final api = _locator.api;
+    final field = (await api.getFieldMap()).valueOrNull;
+    if (field == null) return const ReportMapData.unavailable();
+    final plans = {for (final p in (await api.getIrrigationPlans()).valueOrNull ?? const <IrrigationPlan>[]) p.zoneId: p};
+    final zones = <ReportZoneMap>[];
+    final without = <String>[];
+    for (final zone in field.zones) {
+      if (!zone.hasBoundary) {
+        without.add(zone.name);
+        continue;
+      }
+      zones.add(ReportZoneMap(
+        zone: zone,
+        plan: plans[zone.zoneId],
+        heat: (await api.getMoistureHeatmap(zone.zoneId)).valueOrNull,
+      ));
+    }
+    return ReportMapData(zones: zones, withoutBoundary: without, aerial: aerial);
+  }
+
+  /// Builds the PDF, then shares it (share = true) or opens the print / save-as dialog. [aerial] is the user's own
+  /// photo from this device, if they uploaded one: it is drawn under the land map and goes nowhere else.
+  Future<Result<String>> exportReport({required bool share, Plant? plant, AerialImage? aerial}) async {
     final data = stats;
     if (data == null) {
       return Result.failure(const AppException(AppErrorType.unknown, 'لا توجد بيانات لتصديرها بعد.'));
@@ -89,7 +117,14 @@ class StatsProvider extends ChangeNotifier {
       final reports = _locator.reports;
       // The AI paragraph is optional: when the advisor is off or the server is slow the PDF simply omits it.
       final summary = (await _locator.api.getReportSummary(data.range)).valueOrNull;
-      final built = await reports.build(stats: data, plant: plant, mockMode: _locator.settings.mockMode, summary: summary);
+      final maps = await _loadMaps(aerial);
+      final built = await reports.build(
+        stats: data,
+        plant: plant,
+        mockMode: _locator.settings.mockMode,
+        summary: summary,
+        maps: maps,
+      );
       switch (built) {
         case Failure(:final error):
           return Result.failure(error);

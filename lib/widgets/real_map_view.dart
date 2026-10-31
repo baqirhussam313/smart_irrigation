@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -62,6 +63,8 @@ class _RealMapViewState extends State<RealMapView> {
   String? _elDragKey; // 'center' or 'p<i>': the handle of the selected irrigation element being dragged
   GeoPoint? _elDragPoint;
   Timer? _heatTimer; // light periodic refresh of the moisture heat map while its layer is on
+  GeoPoint? _me; // where this device is, shown as a dot; kept in memory only and never saved, logged or sent
+  bool _locating = false;
 
   @override
   void initState() {
@@ -122,6 +125,26 @@ class _RealMapViewState extends State<RealMapView> {
       }
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------- "my location" (this device only)
+
+  /// Asked only when the button is pressed. The fix is drawn as a dot and the camera moves to it; nothing is stored,
+  /// logged or sent, and the system location is never changed by it.
+  Future<void> _locateMe() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    final result = await context.read<ServiceLocator>().deviceLocation.locate();
+    if (!mounted) return;
+    setState(() => _locating = false);
+    final fix = result.valueOrNull;
+    if (fix == null) {
+      AppSnackbar.error(context, result.errorOrNull!);
+      return;
+    }
+    final here = GeoPoint(fix.latitude, fix.longitude);
+    setState(() => _me = here);
+    _map.move(_ll(here), math.max(_map.camera.zoom, 17));
   }
 
   @override
@@ -362,7 +385,8 @@ class _RealMapViewState extends State<RealMapView> {
           borderRadius: AppDecorations.radiusSmall,
           child: SizedBox(
             height: widget.height,
-            child: FlutterMap(
+            child: Stack(children: [
+            FlutterMap(
               key: const ValueKey('real-map'),
               mapController: _map,
               options: MapOptions(
@@ -473,11 +497,68 @@ class _RealMapViewState extends State<RealMapView> {
                 ),
                 if (provider.aerialEditing && aerial != null) MarkerLayer(markers: _aerialHandles(aerial.placement)),
                 if (elementsEditing && selected != null && !selected.outsideBoundary) MarkerLayer(markers: _elementHandles(selected)),
+                if (_me != null)
+                  MarkerLayer(
+                    markers: [
+                      Marker(
+                        point: _ll(_me!),
+                        width: 24,
+                        height: 24,
+                        child: Container(
+                          key: const ValueKey('my-location-dot'),
+                          decoration: BoxDecoration(
+                            color: AppColors.water,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppColors.textPrimary, width: 3),
+                            boxShadow: AppDecorations.glow(AppColors.water, 0.6),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 const OsmAttribution(),
               ],
             ),
+            PositionedDirectional(
+              top: 8,
+              start: 8,
+              child: FilledButton.icon(
+                key: const ValueKey('my-location'),
+                onPressed: _locating ? null : _locateMe,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.card.withValues(alpha: 0.92),
+                  foregroundColor: AppColors.accent,
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: _locating
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.my_location_rounded, size: 18),
+                label: const Text('موقعي الحالي'),
+              ),
+            ),
+            ]),
           ),
         ),
+        if (_me != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'النقطة الفيروزية هي موقعك الآن. تبقى على هذا الجهاز فقط: لا تُحفظ ولا تُسجَّل ولا تُرسل، ولا تغيّر موقع النظام.',
+                    key: const ValueKey('my-location-note'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('my-location-hide'),
+                  onPressed: () => setState(() => _me = null),
+                  child: const Text('إخفاء'),
+                ),
+              ],
+            ),
+          ),
         HeatmapPanel(zones: zones, onToggle: _setHeat),
         if (editing)
           _Tray(items: unplaced, total: total, selected: _placing, onPick: (i) => setState(() => _placing = i)),
