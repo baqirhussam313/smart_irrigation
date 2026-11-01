@@ -9,7 +9,7 @@ import secrets
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Request, Security
 from fastapi.security import APIKeyHeader
@@ -17,6 +17,8 @@ from limits import parse as parse_limit
 from limits.storage import MemoryStorage
 from limits.strategies import MovingWindowRateLimiter
 from slowapi.util import get_remote_address
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from config import Settings
 
@@ -155,6 +157,73 @@ def apply_security_headers(path: str, headers: Any) -> None:
         headers.setdefault("Content-Security-Policy", API_CSP)
     if "server" in headers:
         del headers["server"]
+
+
+# ---------------------------------------------------------------- body size and last-resort errors
+
+JSON_BODY_MAX_BYTES = 1024 * 1024  # every JSON route; only the leaf scan upload may be bigger
+
+
+class GuardMiddleware:
+    """Outermost layer: counts the bytes actually received and turns any escaped exception into a safe 500.
+
+    Content-Length can be omitted (chunked uploads), so the header alone is no limit. Both answers get the
+    security headers, which Starlette's own 500 handler (it sits outside every user middleware) would skip.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        limit_for: Callable[[str], int],
+        too_large: Callable[[], ApiError],
+        on_error: Callable[[str, Exception], ApiError],
+    ) -> None:
+        self.app = app
+        self.limit_for = limit_for
+        self.too_large = too_large
+        self.on_error = on_error
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        limit = self.limit_for(path)
+        state = {"received": 0, "exceeded": False, "started": False}
+
+        async def respond(error: ApiError) -> None:
+            response = JSONResponse(status_code=error.status_code, content=error.body())
+            apply_security_headers(path, response.headers)
+            await response(scope, receive, send)
+
+        async def counting_receive() -> Message:
+            if state["exceeded"]:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                state["received"] += len(message.get("body", b""))
+                if state["received"] > limit:
+                    state["exceeded"] = True
+                    return {"type": "http.disconnect"}  # the app stops reading; the 413 below replaces its answer
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            if state["exceeded"]:
+                return  # whatever the app answers to a cut-off body is dropped
+            if message["type"] == "http.response.start":
+                state["started"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, counting_receive, guarded_send)
+        except Exception as exc:  # noqa: BLE001 - last resort: never leak internals
+            if state["started"] and not state["exceeded"]:
+                raise
+            if not state["exceeded"]:
+                await respond(self.on_error(path, exc))
+                return
+        if state["exceeded"] and not state["started"]:
+            await respond(self.too_large())
 
 
 # ---------------------------------------------------------------- audit log

@@ -110,7 +110,9 @@ from security import (
     ApiError,
     AuditLogger,
     ApiKeyRateLimiter,
+    GuardMiddleware,
     IpRateLimiter,
+    JSON_BODY_MAX_BYTES,
     apply_security_headers,
     client_ip,
     find_device_by_token,
@@ -253,6 +255,22 @@ def create_app(
     # Added last so it is the outermost layer: headers also land on 429 and CORS responses.
     app.add_middleware(BaseHTTPMiddleware, dispatch=guard)
 
+    def body_limit(path: str) -> int:
+        return settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES if path == "/api/scan" else JSON_BODY_MAX_BYTES
+
+    def unhandled(path: str, exc: Exception) -> ApiError:
+        incident = uuid.uuid4().hex[:8]
+        logger.error("unhandled error %s on %s: %s", incident, path, type(exc).__name__)
+        return ApiError(500, "internal_error", "حدث خطأ داخلي في الخادم.", incident=incident)
+
+    # Outermost of all: counts real body bytes (chunked uploads have no Content-Length) and owns the 500 answer.
+    app.add_middleware(
+        GuardMiddleware,
+        limit_for=body_limit,
+        too_large=lambda: ApiError(413, "payload_too_large", "حجم الطلب أكبر من المسموح."),
+        on_error=unhandled,
+    )
+
     # ------------------------------------------------------------ error handlers
 
     @app.exception_handler(ApiError)
@@ -281,9 +299,8 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
-        incident = uuid.uuid4().hex[:8]
-        logger.error("unhandled error %s on %s: %s", incident, request.url.path, type(exc).__name__)
-        return _error(500, "internal_error", "حدث خطأ داخلي في الخادم.", incident=incident)
+        error = unhandled(request.url.path, exc)  # normally unreachable: GuardMiddleware answers first
+        return JSONResponse(status_code=error.status_code, content=error.body())
 
     # ------------------------------------------------------------ helpers
 
