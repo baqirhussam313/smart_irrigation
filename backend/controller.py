@@ -583,7 +583,7 @@ class SystemController:
             self.store.meta_set("location_lon", repr(float(data.longitude)))
             self.store.meta_set("location_name", data.name or "")
             self.weather.location = (float(data.latitude), float(data.longitude))
-            self.audit.log(actor, "set_location", "ok", ip=ip, params={"latitude": data.latitude, "longitude": data.longitude})
+            self.audit.log(actor, "set_location", "ok", ip=ip, params={"named": bool(data.name)})  # never the coordinates
             return self.get_location()
 
     def zone_location(self, zone: dict) -> tuple[float, float]:
