@@ -1,6 +1,6 @@
 fastapi==0.162.0
 uvicorn==0.54.0
-pydantic==2.14.1
+pydantic==2.14.2
 python-multipart==0.0.33
 slowapi==0.1.10
 limits==5.8.0
