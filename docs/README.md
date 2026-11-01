@@ -122,7 +122,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --no-server-header
 ```
 
 - Health check: `http://localhost:8000/health`
-- Interactive docs: `http://localhost:8000/docs` (set `ENABLE_DOCS=false` in production)
+- Interactive docs: `http://localhost:8000/docs` (off by default; set `ENABLE_DOCS=true` only while developing)
 - Control log: `backend/logs/control.log` (one JSON line per action: who, what, when, result; no secrets)
 - Data: `backend/data/irrigation.db` (SQLite). Zones, devices, plants, pumps, sensors, readings, alerts, AI decisions and daily statistics survive restarts.
 

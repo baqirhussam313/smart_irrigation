@@ -631,3 +631,14 @@ def test_the_sql_scanner_itself_catches_the_unsafe_shapes():
     assert not verdict('db.execute("SELECT %s" % name)')
     assert not verdict('db.execute("SELECT {}".format(name))')
     assert not verdict('db.execute(query)')
+
+
+def test_api_docs_are_off_by_default_in_code_and_in_the_env_template(monkeypatch):
+    from config import Settings
+
+    assert Settings(api_key="a" * 30, device_token="b" * 30).enable_docs is False
+    monkeypatch.delenv("ENABLE_DOCS", raising=False)
+    monkeypatch.setenv("API_KEY", "a" * 30)
+    monkeypatch.setenv("DEVICE_TOKEN", "b" * 30)
+    assert Settings.from_env(env_file=BACKEND / "no-such.env").enable_docs is False
+    assert re.search(r"^ENABLE_DOCS=false$", (BACKEND / ".env.example").read_text(encoding="utf-8"), re.M)

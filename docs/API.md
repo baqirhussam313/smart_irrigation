@@ -1,7 +1,7 @@
 # API contract — Smart Irrigation backend
 
 Base URL: `http://<host>:8000`. All bodies are JSON (UTF-8) unless noted.
-Timestamps are ISO-8601 UTC. Interactive docs: `/docs` (when `ENABLE_DOCS=true`).
+Timestamps are ISO-8601 UTC. Interactive docs: `/docs` (only when `ENABLE_DOCS=true`; off by default).
 
 ## Concepts
 

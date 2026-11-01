@@ -144,7 +144,7 @@ class Settings:
     tick_seconds: float = 2.0
     background_loop: bool = True
     tz_offset_hours: float = 3.0
-    enable_docs: bool = True
+    enable_docs: bool = False  # secure by default: the schema is public when on
     max_upload_bytes: int = 5 * 1024 * 1024
     # Optional Gemini advisor (text and suggestions only). Empty key = every advisor feature is disabled.
     gemini_api_key: str = field(default="", repr=False)
@@ -216,7 +216,7 @@ class Settings:
             tick_seconds=_env_float("TICK_SECONDS", 2.0),
             background_loop=_env_bool("BACKGROUND_LOOP", True),
             tz_offset_hours=_env_float("TZ_OFFSET_HOURS", 3.0),
-            enable_docs=_env_bool("ENABLE_DOCS", True),
+            enable_docs=_env_bool("ENABLE_DOCS", False),
             gemini_api_key=_clean_optional_key(os.getenv("GEMINI_API_KEY")),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
             gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS),
