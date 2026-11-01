@@ -642,3 +642,19 @@ def test_api_docs_are_off_by_default_in_code_and_in_the_env_template(monkeypatch
     monkeypatch.setenv("DEVICE_TOKEN", "b" * 30)
     assert Settings.from_env(env_file=BACKEND / "no-such.env").enable_docs is False
     assert re.search(r"^ENABLE_DOCS=false$", (BACKEND / ".env.example").read_text(encoding="utf-8"), re.M)
+
+
+def test_there_are_no_cookies_or_server_side_sessions_so_nothing_can_be_fixated(client):
+    made = make_zone(client, "كوكيز")
+    answers = [
+        client.get("/health"),
+        client.get("/api/status", headers=ADMIN),
+        client.get("/api/device/commands", headers={"X-Device-Token": made["device"]["token"]}),
+        client.post("/api/devices/pair", json={"code": "000000"}),
+        client.get("/api/status", headers={**ADMIN, "Cookie": "session=abc; api_key=" + API_KEY}),
+    ]
+    assert all("set-cookie" not in a.headers for a in answers)
+    assert answers[-1].status_code == 200  # a cookie is neither needed nor read
+    assert client.get("/api/status", headers={"Cookie": "X-API-Key=" + API_KEY}).status_code == 401
+    for path in SOURCES:
+        assert "SessionMiddleware" not in path.read_text(encoding="utf-8"), path.name
