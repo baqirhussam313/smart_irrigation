@@ -9,7 +9,7 @@ import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Path, Query, Request, UploadFile
@@ -60,6 +60,8 @@ from models import (
     MapPosition,
     MapResponse,
     ModeRequest,
+    OperationKind,
+    OperationsResponse,
     OverviewResponse,
     PairingCode,
     PairingCodeRequest,
@@ -102,6 +104,9 @@ from models import (
 from boundary import Boundaries, SearchTransport
 from irrigation_elements import IrrigationElements
 from moisture_heatmap import MoistureHeatmaps
+from operations import MAX_LIMIT as MAX_OPERATIONS
+from operations import Filters as OperationFilters
+from operations import OperationsLog
 from fieldmap import FieldMap, Rect
 from scanner import ALLOWED_CONTENT_TYPES, GeminiLeafClassifier, LeafDiseaseClassifier, detect_image_type
 from security import (
@@ -156,6 +161,7 @@ def create_app(
     boundaries = Boundaries(controller, db, audit, settings, geo_search_transport)  # display and estimates only
     elements = IrrigationElements(controller, db, audit)  # advisory estimates only; nothing imports it
     heatmaps = MoistureHeatmaps(controller, db, audit, settings)  # display only; computed on request, never stored
+    operations_log = OperationsLog(db, settings.log_file, controller.safety.tz)  # read only
     leaf_classifier: LeafDiseaseClassifier = classifier or GeminiLeafClassifier(advisor.analyze_leaf, settings.gemini_model)
     # The emergency stop must never be refused, not even by the rate limiter.
     exempt = frozenset({"/api/pump/stop-all"})
@@ -499,6 +505,19 @@ def create_app(
     @api.get("/alerts", response_model=list[Alert])
     def alerts(zone_id: int | None = Query(default=None, ge=1)) -> list[dict]:
         return controller.list_alerts(zone_id)
+
+    @api.get("/operations", response_model=OperationsResponse)
+    def list_operations(
+        zone_id: int | None = Query(default=None, ge=1),
+        kind: OperationKind | None = Query(default=None),
+        since: date | None = Query(default=None),
+        until: date | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=MAX_OPERATIONS),
+    ) -> dict:
+        if since and until and since > until:
+            raise ApiError(422, "invalid_range", "تاريخ البداية بعد تاريخ النهاية.")
+        events = operations_log.list(OperationFilters(zone_id=zone_id, kind=kind, since=since, until=until, limit=limit))
+        return {"events": events, "count": len(events), "generated_at": clock()}
 
     @api.post("/alerts/{alert_id}/ack", response_model=CommandResult)
     def ack_alert(request: Request, alert_id: str = Path(pattern=r"^[a-f0-9]{12}$")) -> CommandResult:

@@ -296,7 +296,19 @@ def test_the_server_has_no_code_execution_deserialisation_or_shell_calls():
 
 
 FILE_ACCESS = {"open", "read_text", "write_text", "read_bytes", "write_bytes", "FileResponse", "StaticFiles", "send_file", "unlink", "rmtree"}
-ALLOWED_FILE_ACCESS = {"setup_env.py"}  # one-off CLI: reads .env.example, writes .env next to it, no request data
+ALLOWED_FILE_ACCESS = {
+    "setup_env.py",  # one-off CLI: reads .env.example, writes .env next to it, no request data
+    "operations.py",  # reads only the audit log named by settings.log_file (checked below), never a request value
+}
+
+
+def test_the_operations_log_reads_only_the_configured_audit_file():
+    main = (BACKEND / "main.py").read_text(encoding="utf-8")
+    assert "OperationsLog(db, settings.log_file, " in main
+    source = (BACKEND / "operations.py").read_text(encoding="utf-8")
+    assert "def list(self, f: Filters)" in source and "Filters" in source
+    # the filters carry ids, a kind, dates and a limit: nothing that could name a file
+    assert "path" not in source.split("class Filters", 1)[1].split("def _parse", 1)[0].lower()
 
 
 def test_no_request_data_ever_reaches_a_file_path():
@@ -495,8 +507,17 @@ def test_the_app_never_renders_server_text_as_html():
     """Flutter draws text on a canvas and the PDF package has no HTML parser; this guards against adding either."""
     lib = BACKEND.parent / "lib"
     banned = re.compile(r"dart:html|dart:js|package:web|HtmlElementView|innerHtml|WebView|flutter_html|flutter_widget_from_html|\bMarkdown\(|launchUrl")
-    hits = [str(p.relative_to(lib)) for p in lib.rglob("*.dart") if banned.search(p.read_text(encoding="utf-8"))]
+    # The one reviewed exception: the browser download of the CSV export (a Blob and a download link, nothing shown).
+    download = lib / "services" / "file_saver_web.dart"
+    hits = [
+        str(p.relative_to(lib)) for p in lib.rglob("*.dart")
+        if p != download and banned.search(p.read_text(encoding="utf-8"))
+    ]
     assert not hits, hits
+    source = download.read_text(encoding="utf-8")
+    assert not re.search(r"innerHTML|innerHtml|outerHTML|insertAdjacentHTML|HtmlElementView|document\.write|createElement\(", source)
+    assert re.findall(r"web\.HTML\w+Element", source) == ["web.HTMLAnchorElement"]  # only a download link
+    assert ".download = fileName" in source and "revokeObjectURL" in source
 
 
 # ---------------------------------------------------------------- 8. DoS: counts, sizes and time

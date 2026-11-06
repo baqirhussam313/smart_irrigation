@@ -16,6 +16,7 @@ import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_elements.dart';
 import '../models/moisture_heatmap.dart';
+import '../models/operation.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -199,6 +200,21 @@ class MockApiService implements IrrigationApi {
   DateTime? _emergencyAllAt;
   final Map<String, Plant> _plants = {}; // the user's plants (a used template is copied here)
   final List<Alert> _alerts = [];
+  final List<OperationEvent> _ops = []; // the operations log, like the server's (no IP, key or coordinate)
+
+  void _logOp(OperationKind kind, String action, String message, {int? zoneId, String result = 'ok', String actor = 'user'}) {
+    _ops.add(OperationEvent(
+      ts: _clock(),
+      zoneId: zoneId,
+      zoneName: zoneId == null ? null : _zones[zoneId]?.name,
+      kind: kind,
+      action: action,
+      result: result,
+      actor: actor,
+      messageAr: message,
+    ));
+    if (_ops.length > 2000) _ops.removeRange(0, _ops.length - 2000);
+  }
   int _deviceSeq = 0;
   int _sensorSeq = 0;
   int _pumpSeq = 0;
@@ -533,6 +549,7 @@ class MockApiService implements IrrigationApi {
       z.aiCode = code;
       z.aiText = text;
       z.aiAt = now;
+      _logOp(OperationKind.decision, code, text, zoneId: z.id, actor: 'ai');
     }
   }
 
@@ -717,6 +734,7 @@ class MockApiService implements IrrigationApi {
       active: true,
       acknowledged: false,
     ));
+    _logOp(OperationKind.alert, 'alert_${type.name}', 'تنبيه: $message', zoneId: zoneId, actor: 'system', result: severity.name);
   }
 
   // ---------------------------------------------------------------- views
@@ -1056,6 +1074,7 @@ class MockApiService implements IrrigationApi {
       }
     }
     zone.auto = auto;
+    _logOp(OperationKind.mode, 'set_mode', auto ? 'تفعيل الري التلقائي' : 'تعطيل الري التلقائي', zoneId: zone.id);
     if (auto) {
       _setAi(zone, 'auto_on', 'تم تفعيل الري التلقائي بالذكاء الاصطناعي.', now);
       _runAi(zone, now);
@@ -1095,22 +1114,29 @@ class MockApiService implements IrrigationApi {
       for (final p in stopped) {
         _stopRuntime(p.rt, now, 'manual_stop');
       }
+      _logOp(OperationKind.pump, 'pump_stop', 'إيقاف مضخة (إيقاف يدوي)', zoneId: zone.id);
       final name = chosen.length == 1 ? chosen.first.name : pump.labelAr;
       return _respond(() => _command(zone, stopped.isNotEmpty ? 'تم إيقاف $name.' : '$name متوقفة بالفعل.'));
     }
     if (zone.auto) {
-      return _refuse(const AppException(
+      const refusal = AppException(
         AppErrorType.refused,
         'الري التلقائي مفعّل. أوقف الوضع التلقائي أولاً لاستخدام التحكم اليدوي.',
         code: 'auto_mode_active',
         statusCode: 409,
-      ));
+      );
+      _logOp(OperationKind.pump, 'pump_start', 'رُفض تشغيل مضخة: ${refusal.message}', zoneId: zone.id, result: 'refused');
+      return _refuse(refusal);
     }
     final target = chosen.first;
     final refusal = _checkStart(target, now);
-    if (refusal != null) return _refuse(refusal);
+    if (refusal != null) {
+      _logOp(OperationKind.pump, 'pump_start', 'رُفض تشغيل مضخة: ${refusal.message}', zoneId: zone.id, result: 'refused');
+      return _refuse(refusal);
+    }
     final already = target.rt.running;
     _start(target, now);
+    _logOp(OperationKind.pump, 'pump_start', 'تشغيل مضخة', zoneId: zone.id);
     return _respond(() => _command(zone, already ? '${target.name} تعمل بالفعل.' : 'تم تشغيل ${target.name}.'));
   }
 
@@ -1131,6 +1157,8 @@ class MockApiService implements IrrigationApi {
     }
     // The AI must not restart what was just stopped: auto mode goes off for the zones the stop covered, and
     // comes back only when the user turns it on again.
+    _logOp(OperationKind.pump, 'pump_stop_all',
+        zoneId == null ? 'إيقاف طوارئ لجميع المضخات' : 'إيقاف طوارئ لمضخات المجموعة', zoneId: zoneId);
     final covered = zoneId == null ? _zones.values.toList() : [zone];
     final wasAuto = covered.where((z) => z.auto).toList();
     for (final z in wasAuto) {
@@ -1143,6 +1171,12 @@ class MockApiService implements IrrigationApi {
     if (wasAuto.isNotEmpty) message += ' وتم تعطيل الري التلقائي، فعّله من جديد عندما تريد.';
     return _respond(() => _command(zone, message));
   }
+
+  @override
+  Future<Result<List<OperationEvent>>> getOperations(OperationFilter filter) => _respond(() {
+        final rows = [for (final e in _ops.reversed) if (filter.matches(e)) e];
+        return rows.take(filter.limit.clamp(1, 1000)).toList();
+      });
 
   // ---------------------------------------------------------------- API: plants, stats, weather, alerts
 

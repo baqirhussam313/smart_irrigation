@@ -14,6 +14,7 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/glow_card.dart';
 import 'devices_screen.dart';
 import 'location_screen.dart';
+import 'operations_screen.dart';
 
 /// الإعدادات — connection, API key, notifications, weather and system actions.
 class SettingsScreen extends StatefulWidget {
@@ -258,6 +259,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: const Icon(Icons.developer_board_rounded, color: AppColors.accent),
             title: const Text('إدارة الأجهزة'),
             subtitle: Text('إضافة الأجهزة والحساسات والمضخات وتعديلها وحذفها',
+                style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
+            trailing: const Icon(Icons.chevron_left_rounded),
+          ),
+        ),
+        const SizedBox(height: 12),
+        GlowCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const OperationsScreen())),
+          child: ListTile(
+            key: const ValueKey('open-operations'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history_rounded, color: AppColors.accent),
+            title: const Text('سجل العمليات'),
+            subtitle: Text('تشغيل وإيقاف المضخات، القرارات والتنبيهات، مع تصدير CSV',
                 style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary)),
             trailing: const Icon(Icons.chevron_left_rounded),
           ),

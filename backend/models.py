@@ -589,6 +589,28 @@ class SummaryResponse(BaseModel):
     generated_at: datetime
 
 
+OperationKind = Literal["pump", "mode", "decision", "alert"]
+
+
+class OperationEvent(BaseModel):
+    """One line of the operations log. Never an IP address, a key, a token or a coordinate."""
+
+    ts: datetime
+    zone_id: int | None = None
+    zone_name: str | None = None
+    kind: OperationKind
+    action: str
+    result: str
+    actor: Literal["user", "system", "ai", "device"]
+    message_ar: str
+
+
+class OperationsResponse(BaseModel):
+    events: list[OperationEvent]
+    count: int
+    generated_at: datetime
+
+
 class StopRequest(StrictModel):
     zone_id: int | None = Field(default=None, ge=1, description="Stop only this zone's pumps; omit to stop all")
 

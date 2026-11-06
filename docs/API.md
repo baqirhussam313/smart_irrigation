@@ -419,6 +419,15 @@ Active alerts first, newest first, at most 50:
 `{"id": "a1b2c3d4e5f6", "zone_id": 2, "type": "pipe_leak|pump_failure|sensor_offline|low_battery|sensor_out_of_range", "severity": "info|warning|critical", "message_ar", "created_at", "updated_at", "active", "acknowledged", "resolved_at"}`.
 Alerts are raised and resolved per zone.
 
+### `GET /api/operations?zone_id=&kind=&since=&until=&limit=`
+The operations log, newest first (user key only). **Read only:** `operations.py` merges records that already exist and writes nothing: the zones' decisions, alerts (raised and resolved) and, from the audit log file named by `LOG_FILE`, only these actions: `pump_start` (also refused ones, with the reason), `pump_stop`, `pump_auto_stop`, `pump_stop_all`, `set_mode`. `kind` is `pump|mode|decision|alert`; `since` / `until` are local days (`YYYY-MM-DD`, inclusive; `422 invalid_range` when reversed); `limit` 1–1000 (default 200).
+```json
+{"events": [{"ts": "...", "zone_id": 1, "zone_name": "الحديقة الرئيسية", "kind": "pump", "action": "pump_start",
+             "result": "ok", "actor": "user", "message_ar": "تشغيل مضخة"}],
+ "count": 1, "generated_at": "..."}
+```
+`actor` is only `user|system|ai|device`: no IP address, key, token or coordinate ever leaves this route (a test checks). The app shows it on «سجل العمليات» (Settings) with zone / kind / date filters and exports what is on screen as **CSV built in the app** (so mock mode works too): every cell is quoted, and a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so a spreadsheet never runs it as a formula.
+
 ### `POST /api/alerts/{id}/ack`
 Dismisses an alert (`id` = 12 hex chars).
 

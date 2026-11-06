@@ -14,6 +14,7 @@ import '../models/field_map.dart';
 import '../models/irrigation_advice.dart';
 import '../models/irrigation_elements.dart';
 import '../models/moisture_heatmap.dart';
+import '../models/operation.dart';
 import '../models/irrigation_status.dart';
 import '../models/overview.dart';
 import '../models/plant.dart';
@@ -66,6 +67,8 @@ abstract interface class IrrigationApi {
   Future<Result<IrrigationAdvice>> getIrrigationAdvice(int zoneId);
   Future<Result<List<Alert>>> getAlerts();
   Future<Result<CommandResult>> acknowledgeAlert(String alertId);
+  /// The operations log (pump and mode commands, decisions, alerts), newest first, filtered. Read only.
+  Future<Result<List<OperationEvent>>> getOperations(OperationFilter filter);
   /// The 2D field map: every zone's rectangle with its sensors, pumps, alerts and emergency-stop state.
   Future<Result<FieldMap>> getFieldMap();
 
@@ -371,6 +374,12 @@ class ApiService implements IrrigationApi {
   @override
   Future<Result<List<Alert>>> getAlerts() async =>
       _parseList(await _http.get('/api/alerts'), Alert.fromJson);
+
+  @override
+  Future<Result<List<OperationEvent>>> getOperations(OperationFilter filter) async => _parse(
+        await _http.get('/api/operations', query: filter.toQuery()),
+        (json) => [for (final e in asList(json['events'])) OperationEvent.fromJson(asMap(e))],
+      );
 
   @override
   Future<Result<CommandResult>> acknowledgeAlert(String alertId) async {

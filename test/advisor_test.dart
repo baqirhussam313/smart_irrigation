@@ -240,7 +240,7 @@ void main() {
       expect((await http0.post('/api/x')).errorOrNull?.type, AppErrorType.timeout);
       expect((await http0.post('/api/x', timeout: const Duration(seconds: 2))).isSuccess, isTrue);
       expect(AppException.timeout(30).message, contains('30'));
-      expect(AppException.timeout(30).message, isNot(contains('8')));
+      expect(AppException.timeout(30).message, isNot(contains('(8 ثانية)'))); // the port 8000 may appear, 8 s may not
     });
 
     test('a photo with no clear leaf is a validation failure carrying the server message, never a diagnosis', () async {
