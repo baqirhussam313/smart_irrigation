@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
+import '../models/weekly_stats.dart';
 import '../models/zone.dart';
 import '../models/irrigation_advice.dart';
 import 'glow_card.dart';
@@ -121,6 +122,13 @@ class ZoneCard extends StatelessWidget {
                   '${formatLiters(summary!.fertilizerLiters)} لتر',
                 ),
               ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'الموفَّر: ${summary!.savingExcludedReasonAr ?? kWaterSavedNoteAr}',
+                style: textTheme.labelSmall?.copyWith(color: AppColors.textMuted),
+              ),
             ),
             if (summary!.volumesEstimated)
               Padding(

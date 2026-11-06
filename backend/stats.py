@@ -6,7 +6,12 @@ so the two numbers can never disagree:
 
     saved = fixed schedule volume - actual volume    (per day, never below zero)
 
-The totals cover the last 7 days (a week, today included) for both ranges.
+The fixed schedule is 2 runs x 10 min x 12 L/min = 240 L per day per zone (`baseline_daily_liters`). A day counts
+only when there is something to compare: the zone has a water pump and the day has recorded data. A zone with no
+pump, or a new zone with no data yet, saves nothing instead of "saving" the whole schedule.
+
+The totals cover the last 7 days (a week, today included) for both ranges. It is an estimate against a fixed
+schedule, never a measurement, and every screen says so with SAVED_NOTE_AR.
 """
 
 from __future__ import annotations
@@ -22,6 +27,9 @@ DAILY_POINTS = 7
 WEEKLY_POINTS = 8
 WEEK_DAYS = 7  # the headline totals always cover the last 7 days
 SOIL_NO_PLANT_LABEL = "اختر نباتاً للمنطقة لتقييم جودة التربة"
+SAVED_NOTE_AR = "تقدير مقارنة بجدول ثابت، وليس قياساً"
+NO_PUMP_NOTE_AR = "لا يُحسب توفير لهذه المجموعة: لا توجد فيها مضخة مياه."
+NO_DATA_NOTE_AR = "لا يُحسب توفير لهذه المجموعة بعد: لا توجد بيانات مسجلة في آخر 7 أيام."
 
 
 @dataclass
@@ -75,9 +83,10 @@ def _baseline_for(day: date, today: date, fraction: float, baseline: float) -> f
     return baseline
 
 
-def _day_baseline(d: date, today: date, fraction: float, baseline: float, since: date | None, recorded: bool) -> float:
-    """The fixed schedule's volume for one day. A day before the zone existed, with no data, has no schedule."""
-    if since is not None and d < since and not recorded:
+def _day_baseline(d: date, today: date, fraction: float, baseline: float, recorded: bool, has_pump: bool) -> float:
+    """The fixed schedule's volume for one day, or 0 when there is nothing to compare it with: no water pump in the
+    zone, or no data recorded that day (before the zone existed, a new zone, a device that sent nothing)."""
+    if not has_pump or not recorded:
         return 0.0
     return _baseline_for(d, today, fraction, baseline)
 
@@ -113,13 +122,13 @@ def summarize(
     today: date,
     fraction: float,
     plant: PlantProfile | None,
-    since: date | None = None,
+    has_water_pump: bool = True,
 ) -> dict:
     """`points` are the chart bars of the range (7 days or 8 weeks).
 
     The totals (water, schedule, saved, fertilizer) are always the last 7 days, today included, whatever the
     range: that is "the week" shown on zone cards, in /api/status and on the statistics screen, so they agree.
-    `since` is the first day the zone existed: a day before it with no recorded data has no schedule to save against.
+    The schedule only counts on days with recorded data, and never for a zone without a water pump.
     """
     points = []
     agg = DayStats()
@@ -129,7 +138,7 @@ def summarize(
         d = start
         while d <= end:
             stats = days.get(d)
-            baseline += _day_baseline(d, today, fraction, baseline_daily_liters, since, stats is not None)
+            baseline += _day_baseline(d, today, fraction, baseline_daily_liters, stats is not None, has_water_pump)
             if stats:
                 water += stats.water_liters
                 fert += stats.fertilizer_liters
@@ -159,10 +168,13 @@ def summarize(
 
     total_water = total_fert = total_baseline = saved = 0.0
     any_estimated = False
+    counted_days = 0
     for offset in range(WEEK_DAYS):
         d = today - timedelta(days=offset)
         stats = days.get(d)
-        day_baseline = _day_baseline(d, today, fraction, baseline_daily_liters, since, stats is not None)
+        day_baseline = _day_baseline(d, today, fraction, baseline_daily_liters, stats is not None, has_water_pump)
+        if has_water_pump and stats is not None:
+            counted_days += 1
         total_baseline += day_baseline
         used = stats.water_liters if stats else 0.0
         saved += max(0.0, day_baseline - used)
@@ -180,6 +192,11 @@ def summarize(
         "total_water_liters": round(total_water, 1),
         "baseline_liters": round(total_baseline, 1),
         "water_saved_liters": round(saved, 1),
+        "water_saved_note_ar": SAVED_NOTE_AR,
+        "saving_days": counted_days,
+        "saving_excluded_reason_ar": (
+            NO_PUMP_NOTE_AR if not has_water_pump else (NO_DATA_NOTE_AR if counted_days == 0 else None)
+        ),
         "volumes_estimated": any_estimated,
         "fertilizer": {
             "liters": round(total_fert, 2),

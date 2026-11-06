@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
+import '../models/weekly_stats.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
@@ -135,6 +136,13 @@ class ZoneDetailScreen extends StatelessWidget {
                         _stat(context, Icons.savings_rounded, 'الموفَّر', '${formatLiters(summary.waterSavedLiters)} لتر'),
                         _stat(context, Icons.science_rounded, 'سماد', '${formatLiters(summary.fertilizerLiters)} لتر'),
                       ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'الموفَّر: ${summary.savingExcludedReasonAr ?? kWaterSavedNoteAr}',
+                        style: textTheme.labelSmall?.copyWith(color: AppColors.textMuted),
+                      ),
                     ),
                     if (summary.volumesEstimated)
                       Padding(

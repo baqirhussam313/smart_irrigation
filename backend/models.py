@@ -471,6 +471,8 @@ class StatusResponse(BaseModel):
     pumps: dict[str, PumpStatus]
     pump_list: list[PumpStatus] = []
     water_saved_liters: float
+    water_saved_note_ar: str = ""
+    saving_excluded_reason_ar: str | None = None
     water_saved_range: StatsRange = "weekly"
     volumes_estimated: bool = False
     baseline_daily_liters: float
@@ -548,6 +550,9 @@ class StatsResponse(BaseModel):
     total_water_liters: float
     baseline_liters: float
     water_saved_liters: float
+    water_saved_note_ar: str = ""
+    saving_days: int = 0
+    saving_excluded_reason_ar: str | None = None
     volumes_estimated: bool = False
     estimated_note_ar: str | None = None
     fertilizer: FertilizerSummary
@@ -568,6 +573,7 @@ class ZoneSummaryItem(BaseModel):
     baseline_liters: float
     water_saved_liters: float
     volumes_estimated: bool
+    saving_excluded_reason_ar: str | None = None
 
 
 class SummaryResponse(BaseModel):
@@ -575,7 +581,9 @@ class SummaryResponse(BaseModel):
     zones: list[ZoneSummaryItem]
     total_water_liters: float
     total_fertilizer_liters: float
+    total_baseline_liters: float = 0.0
     total_water_saved_liters: float
+    water_saved_note_ar: str = ""
     volumes_estimated: bool
     estimated_note_ar: str | None = None
     generated_at: datetime
@@ -807,6 +815,7 @@ class OverviewResponse(BaseModel):
     alerts: list[Alert]
     zones: list[ZoneOverview]
     total_water_saved_liters: float
+    water_saved_note_ar: str = ""
     volumes_estimated: bool
     estimated_note_ar: str | None = None
     generated_at: datetime

@@ -98,6 +98,8 @@ class ZoneSummary {
     required this.fertilizerLiters,
     required this.waterSavedLiters,
     required this.volumesEstimated,
+    this.baselineLiters = 0,
+    this.savingExcludedReasonAr,
   });
 
   final int zoneId;
@@ -108,6 +110,12 @@ class ZoneSummary {
   final double waterSavedLiters;
   final bool volumesEstimated;
 
+  /// The fixed schedule's volume over the same days (only days with data, only with a water pump).
+  final double baselineLiters;
+
+  /// Why this zone saves nothing (no water pump, or no data yet); null when it is counted.
+  final String? savingExcludedReasonAr;
+
   factory ZoneSummary.fromJson(Map<String, dynamic> json) => ZoneSummary(
         zoneId: asInt(json['zone_id']),
         name: asString(json['name']),
@@ -116,6 +124,9 @@ class ZoneSummary {
         fertilizerLiters: asDouble(json['fertilizer_liters']),
         waterSavedLiters: asDouble(json['water_saved_liters']),
         volumesEstimated: asBool(json['volumes_estimated']),
+        baselineLiters: asDouble(json['baseline_liters']),
+        savingExcludedReasonAr:
+            json['saving_excluded_reason_ar'] is String ? json['saving_excluded_reason_ar'] as String : null,
       );
 }
 

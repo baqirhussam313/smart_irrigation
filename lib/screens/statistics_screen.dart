@@ -115,10 +115,11 @@ class StatisticsScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 4),
-                Row(
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 4,
                   children: [
                     _legend(AppColors.accent, 'الاستهلاك الفعلي (لتر)'),
-                    const SizedBox(width: 16),
                     _legend(AppColors.textMuted, 'الجدول الثابت'),
                   ],
                 ),
@@ -156,6 +157,18 @@ class StatisticsScreen extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Text(
+              '$kWaterSavedNoteAr: الجدول الثابت مرتان يومياً × 10 دقائق × 12 لتر/دقيقة = 240 لتر/يوم، مطروحاً منه التشغيل الفعلي.',
+              key: const ValueKey('stats-saved-note'),
+              style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+            ),
+            if (stats.savingExcludedReasonAr != null)
+              Text(
+                stats.savingExcludedReasonAr!,
+                key: const ValueKey('stats-saving-excluded'),
+                style: textTheme.bodySmall?.copyWith(color: AppColors.warning),
+              ),
             const SizedBox(height: 20),
             const SectionTitle('جودة التربة', icon: Icons.landscape_rounded),
             _SoilCard(soil: stats.soil),

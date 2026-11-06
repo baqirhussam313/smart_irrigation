@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
+import '../models/weekly_stats.dart';
 import 'glow_card.dart';
 
 /// Counter of water saved compared with a fixed daily irrigation schedule.
@@ -21,7 +22,7 @@ class WaterSavedCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final tooltip = 'تُحسب المياه الموفرة بمقارنة الاستهلاك الفعلي بجدول ري ثابت: '
         'مرتان يومياً × 10 دقائق × 12 لتر/دقيقة = ${baselineDailyLiters.round()} لتر يومياً. '
-        'الفرق هو ما وفره الري الذكي.';
+        'الفرق هو ما وفره الري الذكي، ويُحسب فقط للأيام التي فيها بيانات وللمجموعات التي فيها مضخة مياه.';
     return GlowCard(
       child: Row(
         children: [
@@ -62,6 +63,11 @@ class WaterSavedCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                ),
+                Text(
+                  kWaterSavedNoteAr,
+                  key: const ValueKey('water-saved-note'),
+                  style: textTheme.labelSmall?.copyWith(color: AppColors.textMuted),
                 ),
               ],
             ),

@@ -182,6 +182,7 @@ class ReportService {
       ['إجمالي استهلاك المياه', '${_num(stats.totalWaterLiters)} لتر'],
       ['استهلاك الجدول الثابت (خط الأساس)', '${_num(stats.baselineLiters)} لتر'],
       ['المياه الموفرة', '${_num(stats.waterSavedLiters)} لتر (${_num(stats.savedPercent)}%)'],
+      ['ملاحظة المياه الموفرة', stats.savingExcludedReasonAr ?? '$kWaterSavedNoteAr (مرتان يومياً × 10 دقائق × 12 لتر/دقيقة)'],
       ['السماد المستخدم', '${_num(stats.fertilizer.liters, 2)} لتر'],
     ];
     return _keyValueTable(rows);

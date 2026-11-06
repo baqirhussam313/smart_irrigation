@@ -1,5 +1,10 @@
 import '../core/json.dart';
 
+/// Shown next to every "water saved" figure (dashboard, statistics, zone cards, report). The same text as the server.
+const String kWaterSavedNoteAr = 'تقدير مقارنة بجدول ثابت، وليس قياساً';
+const String kSavingNoPumpAr = 'لا يُحسب توفير لهذه المجموعة: لا توجد فيها مضخة مياه.';
+const String kSavingNoDataAr = 'لا يُحسب توفير لهذه المجموعة بعد: لا توجد بيانات مسجلة في آخر 7 أيام.';
+
 enum StatsRange {
   daily('daily', 'يومي'),
   weekly('weekly', 'أسبوعي');
@@ -97,7 +102,11 @@ class WeeklyStats {
     required this.soil,
     required this.activePlantId,
     required this.generatedAt,
+    this.savingExcludedReasonAr,
   });
+
+  /// Why this zone saves nothing (no water pump, or no data yet); null when it is counted.
+  final String? savingExcludedReasonAr;
 
   final StatsRange range;
   final List<StatsPoint> points;
@@ -122,5 +131,6 @@ class WeeklyStats {
         soil: SoilSummary.fromJson(asMap(json['soil'])),
         activePlantId: asString(json['active_plant_id']),
         generatedAt: asDateOrNull(json['generated_at']) ?? DateTime.now(),
+        savingExcludedReasonAr: json['saving_excluded_reason_ar'] is String ? json['saving_excluded_reason_ar'] as String : null,
       );
 }

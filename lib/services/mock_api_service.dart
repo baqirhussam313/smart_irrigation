@@ -843,10 +843,22 @@ class MockApiService implements IrrigationApi {
 
   static double _dayFraction(DateTime now) => (now.hour * 3600 + now.minute * 60 + now.second) / 86400;
 
-  /// A day before the zone existed, with no data, has no schedule to save against.
+  /// The same rule as backend/stats.py: the schedule only counts on a day with recorded data, and never for a zone
+  /// without a water pump (nothing to compare, so nothing saved).
   double _dayBaseline(_MZone z, DateTime d, DateTime today, double fraction, bool recorded) {
-    if (d.isBefore(_dateOnly(z.createdAt)) && !recorded) return 0;
+    if (!recorded || !_hasWaterPump(z)) return 0;
     return d == today ? _baselineDailyLiters * fraction : _baselineDailyLiters;
+  }
+
+  bool _hasWaterPump(_MZone z) => _pumpsOf(z.id).any((p) => p.kind == PumpType.water);
+
+  String? _savingExcluded(_MZone z) {
+    if (!_hasWaterPump(z)) return kSavingNoPumpAr;
+    final today = _dateOnly(_clock());
+    for (var i = 0; i < _weekDays; i++) {
+      if (z.days[today.subtract(Duration(days: i))] != null) return null;
+    }
+    return kSavingNoDataAr;
   }
 
   WeeklyStats _stats(_MZone z, StatsRange range) {
@@ -954,6 +966,7 @@ class MockApiService implements IrrigationApi {
       soil: soil,
       activePlantId: z.plantId ?? '',
       generatedAt: now,
+      savingExcludedReasonAr: _savingExcluded(z),
     );
   }
 
@@ -967,6 +980,8 @@ class MockApiService implements IrrigationApi {
       fertilizerLiters: stats.fertilizer.liters,
       waterSavedLiters: stats.waterSavedLiters,
       volumesEstimated: _headline(z).estimated,
+      baselineLiters: stats.baselineLiters,
+      savingExcludedReasonAr: stats.savingExcludedReasonAr,
     );
   }
 

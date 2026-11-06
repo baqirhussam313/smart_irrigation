@@ -40,7 +40,7 @@ from models import (
     ZoneUpdate,
 )
 from security import ApiError, AuditLogger, hash_token
-from stats import day_fraction, generate_history, summarize, window_start
+from stats import SAVED_NOTE_AR, day_fraction, generate_history, summarize, window_start
 from store import Store, boundary_view, iso, parse_dt
 from water import DEFAULT_IRRIGATION_TYPE, IRRIGATION_EFFICIENCY_DEFAULTS, compute_water_need
 from weather import WeatherService
@@ -1556,6 +1556,8 @@ class SystemController:
                 "pumps": by_kind,
                 "pump_list": pump_list,
                 "water_saved_liters": stats["water_saved_liters"],
+                "water_saved_note_ar": stats["water_saved_note_ar"],
+                "saving_excluded_reason_ar": stats["saving_excluded_reason_ar"],
                 "water_saved_range": range_,
                 "volumes_estimated": stats["volumes_estimated"],
                 "baseline_daily_liters": zone["baseline_daily_liters"],
@@ -1579,7 +1581,7 @@ class SystemController:
             summary = summarize(
                 days, zone["baseline_daily_liters"], range_, today, day_fraction(now, self.safety.tz),
                 self._plant_profile(zone["plant_id"]),
-                since=self.safety.local_day(parse_dt(zone["created_at"])),
+                has_water_pump=bool(self.store.list_pumps(zone_id=zone_id, kind="water")),
             )
             summary.update(
                 zone_id=zone_id,
@@ -1602,6 +1604,7 @@ class SystemController:
                         "nitrogen_g": s["fertilizer"]["nitrogen_g"], "phosphorus_g": s["fertilizer"]["phosphorus_g"],
                         "potassium_g": s["fertilizer"]["potassium_g"], "baseline_liters": s["baseline_liters"],
                         "water_saved_liters": s["water_saved_liters"], "volumes_estimated": s["volumes_estimated"],
+                        "saving_excluded_reason_ar": s["saving_excluded_reason_ar"],
                     }
                 )
             estimated = any(i["volumes_estimated"] for i in items)
@@ -1610,7 +1613,9 @@ class SystemController:
                 "zones": items,
                 "total_water_liters": round(sum(i["water_liters"] for i in items), 1),
                 "total_fertilizer_liters": round(sum(i["fertilizer_liters"] for i in items), 2),
+                "total_baseline_liters": round(sum(i["baseline_liters"] for i in items), 1),
                 "total_water_saved_liters": round(sum(i["water_saved_liters"] for i in items), 1),
+                "water_saved_note_ar": SAVED_NOTE_AR,
                 "volumes_estimated": estimated,
                 "estimated_note_ar": ESTIMATED_NOTE_AR if estimated else None,
                 "generated_at": now,
@@ -1641,6 +1646,7 @@ class SystemController:
                 "alerts": self.list_alerts(),
                 "zones": zones,
                 "total_water_saved_liters": summary["total_water_saved_liters"],
+                "water_saved_note_ar": SAVED_NOTE_AR,
                 "volumes_estimated": summary["volumes_estimated"],
                 "estimated_note_ar": summary["estimated_note_ar"],
                 "generated_at": now,
