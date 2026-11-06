@@ -37,7 +37,8 @@ class AppException implements Exception {
 
   factory AppException.timeout([int seconds = 8]) => AppException(
         AppErrorType.timeout,
-        'انتهت مهلة الاتصال بالخادم ($seconds ثانية). حاول مرة أخرى.',
+        'انتهت مهلة الاتصال بالخادم ($seconds ثانية). تحقق من عنوان الخادم في الإعدادات '
+        '(على الويب: http://127.0.0.1:8000، وعلى محاكي أندرويد: http://10.0.2.2:8000) وأن الخادم يعمل، ثم حاول مرة أخرى.',
       );
 
   factory AppException.missingApiKey() => const AppException(

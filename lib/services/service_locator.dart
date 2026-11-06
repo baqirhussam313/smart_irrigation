@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart' show TileProvider;
 
+import '../app/env_config.dart';
 import '../core/http_client.dart';
 import '../models/app_settings.dart';
 import 'api_service.dart';
@@ -44,7 +45,8 @@ class ServiceLocator extends ChangeNotifier {
 
   static IrrigationApi defaultApiFactory(AppSettings settings, SettingsStore store) {
     if (settings.mockMode) return MockApiService();
-    final baseUrl = settings.baseUrl;
+    // The same rule as the settings field shows, so the screen and the requests can never disagree.
+    final baseUrl = EnvConfig.effectiveBaseUrl(settings.baseUrl);
     return ApiService(
       ApiHttpClient(baseUrl: () => baseUrl, apiKey: store.readApiKey),
     );

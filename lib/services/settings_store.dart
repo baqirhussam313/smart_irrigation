@@ -26,7 +26,7 @@ class PersistentSettingsStore implements SettingsStore {
     final prefs = await SharedPreferences.getInstance();
     final defaults = AppSettings.defaults;
     return AppSettings(
-      baseUrl: prefs.getString(StorageKeys.baseUrl) ?? defaults.baseUrl,
+      baseUrl: EnvConfig.effectiveBaseUrl(prefs.getString(StorageKeys.baseUrl)),
       mockMode: prefs.getBool(StorageKeys.mockMode) ?? defaults.mockMode,
       notificationsEnabled: prefs.getBool(StorageKeys.notifications) ?? defaults.notificationsEnabled,
       weatherSyncEnabled: prefs.getBool(StorageKeys.weatherSync) ?? defaults.weatherSyncEnabled,
