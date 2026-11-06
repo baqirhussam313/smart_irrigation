@@ -149,12 +149,13 @@ Future<ElementDraft?> askSprinkler(
   BuildContext context, {
   GeoPoint? center,
   IrrigationElement? current,
+  ElementDraft? initial,
 }) {
   final radius = TextEditingController(
-    text: current?.radiusM == null ? '5' : num1(current!.radiusM, 2),
+    text: num1(initial?.radiusM ?? current?.radiusM ?? 5, 2),
   );
   final flow = TextEditingController(
-    text: current?.flowLpm == null ? '10' : num1(current!.flowLpm, 2),
+    text: num1(initial?.flowLpm ?? current?.flowLpm ?? 10, 2),
   );
   return _ask(
     context,
@@ -181,15 +182,16 @@ Future<ElementDraft?> askDrip(
   BuildContext context, {
   List<GeoPoint>? points,
   IrrigationElement? current,
+  ElementDraft? initial,
 }) {
   final spacing = TextEditingController(
-    text: current?.spacingCm == null ? '30' : num1(current!.spacingCm, 2),
+    text: num1(initial?.spacingCm ?? current?.spacingCm ?? 30, 2),
   );
   final emitter = TextEditingController(
-    text: current?.emitterLph == null ? '2' : num1(current!.emitterLph, 2),
+    text: num1(initial?.emitterLph ?? current?.emitterLph ?? 2, 2),
   );
   final width = TextEditingController(
-    text: num1(current?.wetWidthM ?? ElementLimits.defaultWetWidthM, 2),
+    text: num1(initial?.wetWidthM ?? current?.wetWidthM ?? ElementLimits.defaultWetWidthM, 2),
   );
   return _ask(
     context,
@@ -222,6 +224,82 @@ Future<ElementDraft?> askDrip(
       wetWidthM: parseNumber(width.text),
     ),
   );
+}
+
+/// The wizard's last step: the figures of the draft before anything is saved. True = save, false = go back.
+Future<bool> previewElement(BuildContext context, ElementDraft draft) async {
+  final preview = ElementPreview.of(draft);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      key: const ValueKey('el-preview'),
+      title: const Text('الخطوة 4: المعاينة'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final line in preview.lines) Text(line),
+          const SizedBox(height: 8),
+          const Text(
+            'تقدير من مواصفات أدخلها المستخدم، للعرض فقط: لا يغيّر أي أمر مضخة أو زمن تشغيل أو حد أمان.',
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('el-preview-back'),
+          onPressed: () => Navigator.of(dialog).pop(false),
+          child: const Text('رجوع'),
+        ),
+        FilledButton(
+          key: const ValueKey('el-preview-save'),
+          onPressed: () => Navigator.of(dialog).pop(true),
+          child: const Text('حفظ العنصر'),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
+/// Where the user is in "add an element": 1 type, 2 location, 3 measurements, 4 preview.
+class ElementWizardSteps extends StatelessWidget {
+  const ElementWizardSteps({super.key, required this.step});
+
+  final int step;
+
+  static const _labels = ['النوع', 'الموقع', 'المقاييس', 'المعاينة'];
+
+  @override
+  Widget build(BuildContext context) => Row(
+        key: const ValueKey('el-steps'),
+        children: [
+          for (var i = 0; i < _labels.length; i++)
+            Expanded(
+              child: Column(
+                children: [
+                  CircleAvatar(
+                    radius: 11,
+                    backgroundColor: i + 1 <= step ? AppColors.accent : AppColors.cardHigh,
+                    child: Text(
+                      '${i + 1}',
+                      style: TextStyle(fontSize: 11, color: i + 1 <= step ? AppColors.onAccent : AppColors.textSecondary),
+                    ),
+                  ),
+                  Text(
+                    _labels[i],
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: i + 1 == step ? AppColors.accent : AppColors.textSecondary,
+                      fontWeight: i + 1 == step ? FontWeight.w800 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      );
 }
 
 class _Field {
@@ -339,6 +417,14 @@ class ElementsPanel extends StatelessWidget {
                   color: AppColors.accent,
                   fontWeight: FontWeight.w700,
                 ),
+              ),
+              const SizedBox(height: 8),
+              ElementWizardSteps(
+                step: switch (provider.tool) {
+                  ElementTool.none => 1,
+                  ElementTool.sprinkler => 2,
+                  ElementTool.dripLine => provider.draftLine.length >= ElementLimits.linePoints.$1 ? 3 : 2,
+                },
               ),
               const SizedBox(height: 8),
               if (zones.length > 1)

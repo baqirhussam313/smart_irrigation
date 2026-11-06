@@ -13,6 +13,8 @@ import 'package:smart_irrigation/core/geo.dart';
 import 'package:smart_irrigation/models/app_settings.dart';
 import 'package:smart_irrigation/models/boundary.dart';
 import 'package:smart_irrigation/models/field_map.dart';
+import 'package:smart_irrigation/models/irrigation_elements.dart';
+import 'package:smart_irrigation/widgets/field_map_view.dart' show FieldMapPainter;
 import 'package:smart_irrigation/providers/map_provider.dart';
 import 'package:smart_irrigation/providers/settings_provider.dart';
 import 'package:smart_irrigation/services/aerial_store.dart';
@@ -440,6 +442,72 @@ void main() {
       expect(find.byKey(const ValueKey('real-map')), findsOneWidget);
     });
 
+    testWidgets('during an emergency stop every map edit is disabled with the reason, and the provider refuses it too', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      await _mock.stopAllPumps();
+      await _openMap(tester);
+      final provider = _provider(tester);
+      expect(provider.emergencyActive, isTrue);
+      expect(find.byKey(const ValueKey('map-emergency-lock')), findsOneWidget);
+      expect(find.textContaining('التعديل على الخريطة معطّل'), findsOneWidget);
+      for (final key in ['geo-edit', 'elements-edit']) {
+        final finder = find.byKey(ValueKey(key));
+        expect(finder, findsOneWidget, reason: key);
+        final button = tester.widget<ButtonStyleButton>(finder);
+        expect(button.onPressed, isNull, reason: key);
+      }
+      expect(tester.widget<TextButton>(find.byKey(const ValueKey('aerial-open'))).onPressed, isNull);
+      provider.beginGeoEdit();
+      provider.beginElements();
+      provider.showPlan();
+      provider.beginEdit();
+      expect(provider.anyEditing, isFalse);
+      await _settle(tester, 2);
+      expect(tester.widget<ButtonStyleButton>(find.byKey(const ValueKey('map-edit'))).onPressed, isNull);
+    });
+
+    testWidgets('an emergency that starts while positions are being edited blocks the save but keeps cancel', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      await _openMap(tester);
+      final provider = _provider(tester);
+      provider.beginGeoEdit();
+      final zone = provider.map!.zones.first;
+      expect(provider.placeSensor(zone, zone.sensors.first, baghdad), isNull);
+      await _mock.stopAllPumps();
+      await provider.refresh();
+      await _settle(tester, 2);
+      expect(provider.emergencyActive, isTrue);
+      expect(provider.placeSensor(zone, zone.sensors.first, baghdad), contains('إيقاف الطوارئ'));
+      final result = await provider.saveGeo();
+      expect(result.errorOrNull?.code, 'emergency_active');
+      expect((await _mainZone()).sensors.first.geo, isNull);
+      expect(tester.widget<ButtonStyleButton>(find.byKey(const ValueKey('geo-save'))).onPressed, isNull);
+      expect(tester.widget<ButtonStyleButton>(find.byKey(const ValueKey('geo-cancel'))).onPressed, isNotNull);
+    });
+
+    testWidgets('the 2D plan draws the zone\'s real polygon, its positioned sensors and its sprinkler circle', (tester) async {
+      await _boot(tester);
+      await _drawMainZone();
+      final zone = await _mainZone();
+      await _mock.saveGeoLayout(GeoLayoutEdit(sensors: {zone.sensors.first.id: baghdad}));
+      final plane = Geo.planeAround(baghdad);
+      await _mock.createElement(
+        zone.zoneId,
+        ElementDraft(kind: ElementKind.sprinkler, center: plane.toLatLon((20, 20)), radiusM: 15, flowLpm: 10),
+      );
+      await _openMap(tester);
+      _provider(tester).showPlan();
+      await _settle(tester, 4);
+      final painter = tester.widget<CustomPaint>(find.byKey(const ValueKey('field-map-canvas'))).painter! as FieldMapPainter;
+      final drawn = painter.zones.firstWhere((d) => d.zone.zoneId == zone.zoneId);
+      expect(drawn.ring, hasLength(4)); // the land's outline, not only the rectangle
+      expect(drawn.useGeo, isTrue);
+      expect(drawn.elements.single.radiusM, 15);
+      expect(drawn.zone.sensors.first.geo, isNotNull);
+    });
+
     testWidgets('a sensor is placed by choosing it and tapping inside the land; outside is refused; save keeps it', (tester) async {
       await _boot(tester);
       await _drawMainZone();
@@ -455,12 +523,24 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('خارج حدود'), findsWidgets);
       expect(find.byKey(ValueKey('real-sensor-${sensor.id}')), findsNothing);
+      expect(find.byKey(const ValueKey('real-picked')), findsOneWidget); // the pick is kept: just tap again inside
+      await tester.tapAt(rect.center);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(ValueKey('real-sensor-${sensor.id}')), findsOneWidget);
+      expect(find.byKey(const ValueKey('real-picked')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('map-undo'))); // undo takes the placement back
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(ValueKey('real-sensor-${sensor.id}')), findsNothing);
       await tester.tap(find.byKey(ValueKey('real-place-sensor-${sensor.id}')));
       await tester.pump();
       await tester.tapAt(rect.center);
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(ValueKey('real-sensor-${sensor.id}')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('geo-save')));
+      await _settle(tester, 3);
+      expect((await _mainZone()).sensors.first.geo, isNull); // nothing is written before the confirmation
+      expect(find.textContaining('سيُحفظ نقل 1 عنصر'), findsOneWidget);
+      await tester.tap(find.text('حفظ').last);
       await _settle(tester);
       expect((await _mainZone()).sensors.first.geo, isNotNull);
       expect(find.byKey(const ValueKey('geo-edit')), findsOneWidget);
@@ -571,7 +651,7 @@ void main() {
       await _openMap(tester);
       await tester.tap(find.byKey(const ValueKey('geo-edit')));
       await _settle(tester, 4);
-      expect(find.textContaining('اختر عنصراً من الشريط ثم اضغط داخل الأرض'), findsOneWidget);
+      expect(find.textContaining('اختر عنصراً (من الشريط أو بلمس رمزه) ثم اضغط داخل الأرض'), findsOneWidget);
       expect(find.text('غير موضوعة: $total من $total'), findsOneWidget);
       final layer = tester.widget<PolygonLayer>(find.byType(PolygonLayer));
       expect(layer.polygons, hasLength(1));

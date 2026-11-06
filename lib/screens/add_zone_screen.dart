@@ -9,6 +9,7 @@ import '../models/irrigation_advice.dart';
 import '../models/plant.dart';
 import '../models/zone.dart';
 import '../providers/devices_provider.dart';
+import '../providers/map_provider.dart';
 import '../providers/plants_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
@@ -295,6 +296,7 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
 
   Widget _boundaryCard() {
     final boundary = _zone?.boundary;
+    final emergency = context.select<MapProvider, bool>((m) => m.emergencyActive);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: GlowCard(
@@ -315,10 +317,16 @@ class _AddZoneScreenState extends State<AddZoneScreen> {
             const SizedBox(height: 8),
             OutlinedButton.icon(
               key: const ValueKey('zone-draw-boundary'),
-              onPressed: _saving ? null : _editBoundary,
+              onPressed: _saving || emergency ? null : _editBoundary,
               icon: const Icon(Icons.map_rounded),
               label: Text(boundary == null ? 'ارسم حدود الأرض' : 'عدّل الحدود'),
             ),
+            if (emergency)
+              Text(
+                MapProvider.emergencyLockReasonAr,
+                key: const ValueKey('zone-boundary-locked'),
+                style: const TextStyle(color: AppColors.danger),
+              ),
           ],
         ),
       ),

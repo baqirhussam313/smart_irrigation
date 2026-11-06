@@ -1,6 +1,51 @@
 import 'dart:math';
 import 'dart:ui';
 
+import 'geo.dart';
+
+/// A zone's real boundary fitted inside its rectangle on the 2D plan: true proportions, north up, east to the right
+/// (whatever the reading direction), centred. Drawing only.
+class ShapeFit {
+  ShapeFit._(this._plane, this._minX, this._maxY, this._origin, this.pxPerMeter, this.polygon);
+
+  final Plane _plane;
+  final double _minX, _maxY;
+  final Offset _origin;
+
+  /// Pixels per metre on the plan, so a sprinkler radius in metres can be drawn to scale.
+  final double pxPerMeter;
+
+  /// The boundary in pixels.
+  final List<Offset> polygon;
+
+  /// Null when [ring] is not a polygon (fewer than three points) or has no extent.
+  static ShapeFit? fit(List<GeoPoint> ring, Rect box, {double padding = 10}) {
+    if (ring.length < 3) return null;
+    var lat = 0.0, lon = 0.0;
+    for (final p in ring) {
+      lat += p.latitude;
+      lon += p.longitude;
+    }
+    final plane = Geo.planeAround(GeoPoint(lat / ring.length, lon / ring.length));
+    final xy = [for (final p in ring) plane.toXy(p)];
+    final minX = xy.map((p) => p.$1).reduce(min), maxX = xy.map((p) => p.$1).reduce(max);
+    final minY = xy.map((p) => p.$2).reduce(min), maxY = xy.map((p) => p.$2).reduce(max);
+    final w = maxX - minX, h = maxY - minY;
+    if (w <= 0 || h <= 0) return null;
+    final pad = min(padding, min(box.width, box.height) / 4);
+    final s = min((box.width - 2 * pad) / w, (box.height - 2 * pad) / h);
+    if (!s.isFinite || s <= 0) return null;
+    final origin = Offset(box.left + (box.width - w * s) / 2, box.top + (box.height - h * s) / 2);
+    Offset px((double, double) p) => Offset(origin.dx + (p.$1 - minX) * s, origin.dy + (maxY - p.$2) * s);
+    return ShapeFit._(plane, minX, maxY, origin, s, [for (final p in xy) px(p)]);
+  }
+
+  Offset at(GeoPoint p) {
+    final (x, y) = _plane.toXy(p);
+    return Offset(_origin.dx + (x - _minX) * pxPerMeter, _origin.dy + (_maxY - y) * pxPerMeter);
+  }
+}
+
 /// Pure geometry of the field map. Every rectangle is in fractions (0..1) of the map, the same
 /// numbers the server stores. The server re-checks everything; these rules only keep the edit mode honest.
 const double kMinSide = 0.05;

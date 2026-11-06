@@ -58,7 +58,9 @@ class _RealMapViewState extends State<RealMapView> {
   bool _dragging = false;
   String? _dragKey; // the sensor or pump being dragged, and where it is now
   GeoPoint? _dragPoint;
-  _Item? _placing; // an unplaced item chosen from the tray, waiting for a tap inside its zone
+  _Item? _placing; // an item picked (tray or a tap on its marker), waiting for a tap inside its zone
+  double _travel = 0; // how far the pointer moved since it went down on a marker
+  static const double _tapSlop = 6;
   bool _noticed = false; // the "could not load" message is shown once per failure
   String? _elDragKey; // 'center' or 'p<i>': the handle of the selected irrigation element being dragged
   GeoPoint? _elDragPoint;
@@ -69,7 +71,9 @@ class _RealMapViewState extends State<RealMapView> {
   @override
   void initState() {
     super.initState();
-    _health = TileHealth()..addListener(_onTileHealth);
+    _health = TileHealth()
+      ..addListener(_onTileHealth)
+      ..watch();
     final locator = context.read<ServiceLocator>();
     _tiles = locator.tileProviderFactory?.call(_health) ?? OsmTileProvider(health: _health);
     context.read<MapProvider>().loadAerial();
@@ -230,6 +234,10 @@ class _RealMapViewState extends State<RealMapView> {
     final zoneId = elements.zoneId ?? context.read<MapProvider>().map?.zones.where((z) => z.hasBoundary).firstOrNull?.zoneId;
     final ring = _ringOf(zoneId);
     if (zoneId == null || ring == null || elements.tool == ElementTool.none) return;
+    if (context.read<MapProvider>().emergencyActive) {
+      _elementProblem(MapProvider.emergencyLockReasonAr, 'emergency_active');
+      return;
+    }
     if (!Geo.contains(ring, at)) {
       _elementProblem(elements.tool == ElementTool.sprinkler
           ? 'مركز المرشّة خارج حدود الأرض. ضعه داخل الحدود.'
@@ -240,17 +248,30 @@ class _RealMapViewState extends State<RealMapView> {
       elements.addDraftPoint(at);
       return;
     }
-    final draft = await askSprinkler(context, center: at);
+    final draft = await _measureAndPreview((p) => askSprinkler(context, center: at, initial: p));
     if (draft == null || !mounted) return;
     final result = await elements.add(zoneId, draft);
     if (mounted) AppSnackbar.result(context, result, onSuccess: (e) => 'تمت إضافة ${e.title}.');
+  }
+
+  /// Steps 3 and 4 of the wizard: the measurements, then the preview. "Back" on the preview returns to the
+  /// measurements; cancelling the measurements gives null and nothing is saved.
+  Future<ElementDraft?> _measureAndPreview(Future<ElementDraft?> Function(ElementDraft? previous) ask) async {
+    ElementDraft? previous;
+    while (mounted) {
+      final draft = await ask(previous);
+      if (draft == null || !mounted) return null;
+      if (await previewElement(context, draft)) return draft;
+      previous = draft; // "back" keeps what was typed
+    }
+    return null;
   }
 
   Future<void> _finishLine(List<GeoPoint> points) async {
     final elements = context.read<ElementsProvider>();
     final zoneId = elements.zoneId ?? context.read<MapProvider>().map?.zones.where((z) => z.hasBoundary).firstOrNull?.zoneId;
     if (zoneId == null) return;
-    final draft = await askDrip(context, points: points);
+    final draft = await _measureAndPreview((p) => askDrip(context, points: points, initial: p));
     if (draft == null || !mounted) return;
     final result = await elements.add(zoneId, draft);
     if (mounted) AppSnackbar.result(context, result, onSuccess: (e) => 'تمت إضافة ${e.title}.');
@@ -321,6 +342,11 @@ class _RealMapViewState extends State<RealMapView> {
     }
     final item = _placing;
     if (item == null) return;
+    if (!item.zone.hasBoundary || !Geo.contains(item.zone.boundary!, _gp(at))) {
+      // Keep the pick so the user can tap again inside the land.
+      _place(item, _gp(at));
+      return;
+    }
     setState(() => _placing = null);
     _place(item, _gp(at));
   }
@@ -351,7 +377,6 @@ class _RealMapViewState extends State<RealMapView> {
     final shown = [for (final p in plans) ...p.elements.where((e) => !e.outsideBoundary)];
     final selected = elements.selectedId == null ? null : elements.elementById(elements.selectedId!);
     final aerial = provider.aerial;
-    final total = [for (final z in zones) ..._itemsOf(z)].length;
     final unplaced = [
       for (final z in zones)
         for (final item in _itemsOf(z))
@@ -561,7 +586,12 @@ class _RealMapViewState extends State<RealMapView> {
           ),
         HeatmapPanel(zones: zones, onToggle: _setHeat),
         if (editing)
-          _Tray(items: unplaced, total: total, selected: _placing, onPick: (i) => setState(() => _placing = i)),
+          _Tray(
+            all: [for (final z in zones) ..._itemsOf(z)],
+            unplaced: {for (final i in unplaced) i.key},
+            selected: _placing,
+            onPick: (i) => setState(() => _placing = _placing?.key == i.key ? null : i),
+          ),
         if (!editing && unplaced.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -675,16 +705,39 @@ class _RealMapViewState extends State<RealMapView> {
       child: Icon(icon, size: 16, color: color),
     );
     if (editing) {
+      final picked = _placing?.key == item.key;
+      if (picked) {
+        glyph = DecoratedBox(
+          decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: AppDecorations.glow(AppColors.accent, 0.9)),
+          child: glyph,
+        );
+      }
       // A raw Listener: the map's own gesture recognizers would win a drag that starts on a marker. While an item
-      // is held the map's own gestures are switched off instead.
+      // is held the map's own gestures are switched off instead. A press that does not move picks the item, and the
+      // next tap on the land moves it there.
       glyph = Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (_) => setState(() {
           _dragging = true;
           _dragPoint = point;
+          _travel = 0;
         }),
-        onPointerMove: (e) => _dragItem(item, point, e.delta),
-        onPointerUp: (_) => _dropItem(item),
+        onPointerMove: (e) {
+          _travel += e.delta.distance;
+          _dragItem(item, point, e.delta);
+        },
+        onPointerUp: (_) {
+          if (_travel < _tapSlop) {
+            setState(() {
+              _dragging = false;
+              _dragKey = null;
+              _dragPoint = null;
+              _placing = picked ? null : item;
+            });
+            return;
+          }
+          _dropItem(item);
+        },
         onPointerCancel: (_) => setState(() {
           _dragging = false;
           _dragKey = null;
@@ -737,16 +790,18 @@ class _RealMapViewState extends State<RealMapView> {
 /// The fixed instructions of "edit positions" and the sensors and pumps that have no real position yet: pick one,
 /// then tap the map inside its zone's land.
 class _Tray extends StatelessWidget {
-  const _Tray({required this.items, required this.total, required this.selected, required this.onPick});
+  const _Tray({required this.all, required this.unplaced, required this.selected, required this.onPick});
 
-  final List<_Item> items;
-  final int total;
+  final List<_Item> all;
+  final Set<String> unplaced;
   final _Item? selected;
   final ValueChanged<_Item> onPick;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final total = all.length;
+    final items = [for (final i in all) if (unplaced.contains(i.key)) i];
     return Container(
       margin: const EdgeInsets.only(top: 8),
       padding: const EdgeInsets.all(10),
@@ -759,7 +814,8 @@ class _Tray extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'تعديل المواقع: اختر عنصراً من الشريط ثم اضغط داخل الأرض. اسحب الرموز الموضوعة لتحريكها، ولا يُقبل موقع خارج الحدود.',
+            'تعديل المواقع: اختر عنصراً (من الشريط أو بلمس رمزه) ثم اضغط داخل الأرض، أو اسحب الرمز مباشرة. '
+            'زر «تراجع» يلغي آخر نقل، ولا يُقبل موقع خارج الحدود، ولا يُحفظ شيء قبل التأكيد.',
             key: const ValueKey('real-edit-hint'),
             style: textTheme.bodySmall?.copyWith(color: AppColors.accent, fontWeight: FontWeight.w700),
           ),
@@ -772,20 +828,28 @@ class _Tray extends StatelessWidget {
               color: items.isEmpty ? AppColors.accent : AppColors.warning,
             ),
           ),
-          if (items.isNotEmpty)
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final item in items)
-                  ChoiceChip(
-                    key: ValueKey('real-place-${item.key}'),
-                    avatar: Icon(item.sensor != null ? Icons.sensors_rounded : Icons.water_drop_outlined, size: 16),
-                    label: Text('${item.name} · ${item.zone.name}'),
-                    selected: selected?.key == item.key,
-                    onSelected: (_) => onPick(item),
-                  ),
-              ],
+          if (selected != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'المختار: ${selected!.name}. اضغط داخل أرض «${selected!.zone.name}» لنقله إلى هناك.',
+                key: const ValueKey('real-picked'),
+                style: textTheme.bodySmall?.copyWith(color: AppColors.accent),
+              ),
             ),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final item in all)
+                ChoiceChip(
+                  key: ValueKey('real-place-${item.key}'),
+                  avatar: Icon(item.sensor != null ? Icons.sensors_rounded : Icons.water_drop_outlined, size: 16),
+                  label: Text('${item.name} · ${item.zone.name}${unplaced.contains(item.key) ? ' (غير موضوع)' : ''}'),
+                  selected: selected?.key == item.key,
+                  onSelected: (_) => onPick(item),
+                ),
+            ],
+          ),
         ],
       ),
     );

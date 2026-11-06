@@ -4,8 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/theme.dart';
+import '../core/geo.dart';
 import '../core/map_geometry.dart';
 import '../models/field_map.dart';
+import '../models/irrigation_elements.dart';
+import '../providers/elements_provider.dart';
 import '../providers/map_provider.dart';
 
 /// Colour of a zone by its soil moisture. The same colours are in the legend.
@@ -28,22 +31,40 @@ class MapTransform {
   Rect rectToPx(Rect f) => Rect.fromPoints(toPx(f.topLeft), toPx(f.bottomRight));
 }
 
-/// One zone ready to draw: its rectangle and the places of its sensors and pumps, in map fractions.
+/// One zone ready to draw: its rectangle and the places of its sensors and pumps, in map fractions. A zone with a
+/// real boundary also carries it, its irrigation elements and the real positions of its sensors and pumps, so the
+/// plan draws the land's true shape instead of a plain rectangle.
 class DrawZone {
-  DrawZone({required this.zone, required this.rect, required this.sensorPoints, required this.pumpPoints});
+  DrawZone({
+    required this.zone,
+    required this.rect,
+    required this.sensorPoints,
+    required this.pumpPoints,
+    this.elements = const [],
+    this.useGeo = false,
+  });
 
   final MapZoneItem zone;
   final Rect rect;
   final Map<int, Offset> sensorPoints;
   final Map<int, Offset> pumpPoints;
+  final List<IrrigationElement> elements;
+
+  /// Draw sensors and pumps at their real positions inside the shape (not while the 2D positions are being edited).
+  final bool useGeo;
+
+  List<GeoPoint>? get ring => zone.hasBoundary ? zone.boundary : null;
 
   static Offset _inside(Rect r, Offset rel) => Offset(r.left + rel.dx * r.width, r.top + rel.dy * r.height);
 
-  factory DrawZone.of(MapProvider provider, MapZoneItem zone, Rect rect) => DrawZone(
+  factory DrawZone.of(MapProvider provider, MapZoneItem zone, Rect rect, {List<IrrigationElement> elements = const []}) =>
+      DrawZone(
         zone: zone,
         rect: rect,
         sensorPoints: {for (final s in zone.sensors) s.id: _inside(rect, provider.sensorPos(zone, s))},
         pumpPoints: {for (final p in zone.pumps) p.id: _inside(rect, provider.pumpPos(zone, p))},
+        elements: elements,
+        useGeo: !provider.editing,
       );
 }
 
@@ -83,16 +104,35 @@ class FieldMapPainter extends CustomPainter {
     final px = t.rectToPx(d.rect);
     final color = moistureColor(zone.moistureState);
     final rrect = RRect.fromRectAndRadius(px, const Radius.circular(10));
-    canvas.drawRRect(rrect, Paint()..color = color.withValues(alpha: 0.22));
     final stopped = zone.emergencyStop.active;
     final selected = editing && d.zone.zoneId == selectedZoneId;
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stopped || selected ? 3 : 1.6
-        ..color = stopped ? AppColors.danger : (selected ? AppColors.textPrimary : color),
-    );
+    final outline = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stopped || selected ? 3 : 1.6
+      ..color = stopped ? AppColors.danger : (selected ? AppColors.textPrimary : color);
+    final ring = d.ring;
+    final fit = ring == null ? null : ShapeFit.fit(ring, px);
+    if (fit == null) {
+      canvas.drawRRect(rrect, Paint()..color = color.withValues(alpha: 0.22));
+      canvas.drawRRect(rrect, outline);
+    } else {
+      // The rectangle stays as a faint frame (it is what moves and resizes in edit mode); the land is the polygon.
+      canvas.drawRRect(rrect, Paint()..color = color.withValues(alpha: 0.05));
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = selected ? 2 : 1
+          ..color = (selected ? AppColors.textPrimary : AppColors.outline).withValues(alpha: 0.6),
+      );
+      final shape = Path()..addPolygon(fit.polygon, true);
+      canvas.drawPath(shape, Paint()..color = (stopped ? AppColors.danger : color).withValues(alpha: 0.25));
+      canvas.drawPath(shape, outline..strokeWidth = stopped ? 3 : 2.2);
+      canvas.save();
+      canvas.clipPath(shape);
+      _elements(canvas, fit, d.elements);
+      canvas.restore();
+    }
 
     // Marks along the top edge, from the reading side: emergency stop, critical alert, alert count.
     var markX = rtl ? px.right - 6 : px.left + 6;
@@ -120,11 +160,13 @@ class FieldMapPainter extends CustomPainter {
     _text(canvas, zone.name, Offset(px.left + 6, px.center.dy - 16), px.width - 12, 12.5, AppColors.textPrimary, bold: true);
     _text(canvas, '${zone.moistureState.labelAr} · $moisture', Offset(px.left + 6, px.center.dy + 2), px.width - 12, 11, color);
 
+    Offset place(GeoPoint? geo, Offset fraction) =>
+        fit != null && d.useGeo && geo != null ? fit.at(geo) : t.toPx(fraction);
     for (final s in zone.sensors) {
-      _sensor(canvas, t.toPx(d.sensorPoints[s.id]!), s);
+      _sensor(canvas, place(s.geo, d.sensorPoints[s.id]!), s);
     }
     for (final p in zone.pumps) {
-      _pump(canvas, t.toPx(d.pumpPoints[p.id]!), p);
+      _pump(canvas, place(p.geo, d.pumpPoints[p.id]!), p);
     }
     if (editing) {
       final handle = t.toPx(d.rect.bottomRight);
@@ -133,6 +175,32 @@ class FieldMapPainter extends CustomPainter {
         Paint()..color = AppColors.accent,
       );
       _icon(canvas, Icons.open_in_full_rounded, handle, 14, AppColors.onAccent);
+    }
+  }
+
+  /// Sprinklers as their coverage circle (radius to scale) and drip lines as lines, clipped to the land.
+  void _elements(Canvas canvas, ShapeFit fit, List<IrrigationElement> elements) {
+    final fill = Paint()..color = AppColors.water.withValues(alpha: 0.18);
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..color = AppColors.water;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round
+      ..color = AppColors.water;
+    for (final e in elements) {
+      if (e.outsideBoundary) continue;
+      if (e.isSprinkler && e.center != null && e.radiusM != null) {
+        final c = fit.at(e.center!);
+        final r = e.radiusM! * fit.pxPerMeter;
+        canvas.drawCircle(c, r, fill);
+        canvas.drawCircle(c, r, ring);
+        canvas.drawCircle(c, 2.5, Paint()..color = AppColors.water);
+      } else if (!e.isSprinkler && (e.points?.length ?? 0) >= 2) {
+        canvas.drawPath(Path()..addPolygon([for (final p in e.points!) fit.at(p)], false), line);
+      }
     }
   }
 
@@ -227,9 +295,22 @@ class FieldMapView extends StatefulWidget {
 class _FieldMapViewState extends State<FieldMapView> {
   _Drag? _drag;
 
-  List<DrawZone> _draw(MapProvider provider) => [
+  @override
+  void initState() {
+    super.initState();
+    // The plan draws sprinklers and drip lines too, so it needs them even if the real map was never opened.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final elements = context.read<ElementsProvider>();
+      if (context.read<MapProvider>().hasBoundaries && elements.plans.isEmpty) elements.load();
+    });
+  }
+
+  List<DrawZone> _draw(MapProvider provider, [ElementsProvider? elements]) => [
         for (final z in provider.map?.zones ?? const <MapZoneItem>[])
-          if (provider.rectOf(z) != null) DrawZone.of(provider, z, provider.rectOf(z)!),
+          if (provider.rectOf(z) != null)
+            DrawZone.of(provider, z, provider.rectOf(z)!,
+                elements: elements?.planOf(z.zoneId)?.elements ?? const <IrrigationElement>[]),
       ];
 
   _Drag? _hit(List<DrawZone> zones, MapTransform t, Offset px) {
@@ -279,7 +360,7 @@ class _FieldMapViewState extends State<FieldMapView> {
   Widget build(BuildContext context) {
     final provider = context.watch<MapProvider>();
     final rtl = Directionality.of(context) == TextDirection.rtl;
-    final zones = _draw(provider);
+    final zones = _draw(provider, context.watch<ElementsProvider>());
     final editing = provider.editing;
     final photo = provider.background;
     return AspectRatio(
@@ -302,7 +383,12 @@ class _FieldMapViewState extends State<FieldMapView> {
                         }
                       }
                     },
-              onPanStart: editing ? (details) => _drag = _hit(zones, t, details.localPosition) : null,
+              onPanStart: editing
+                  ? (details) {
+                      _drag = _hit(zones, t, details.localPosition);
+                      if (_drag != null) provider.checkpoint();
+                    }
+                  : null,
               onPanUpdate: editing ? (details) => _update(provider, _draw(provider), t, details.localPosition) : null,
               onPanEnd: editing ? (_) => setState(() => _drag = null) : null,
               onPanCancel: editing ? () => setState(() => _drag = null) : null,

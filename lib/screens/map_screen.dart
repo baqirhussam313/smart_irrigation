@@ -10,6 +10,7 @@ import '../providers/elements_provider.dart';
 import '../providers/map_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/field_map_view.dart';
 import '../widgets/glow_card.dart';
 import '../widgets/real_map_view.dart';
@@ -80,7 +81,22 @@ class MapScreen extends StatelessWidget {
         ),
       );
 
+  /// Asks before a draft is written: how many items move, and that nothing reaches a pump.
+  Future<bool> _confirmSave(BuildContext context, MapProvider provider) async {
+    final n = provider.pendingChanges;
+    if (n == 0) return true;
+    return showConfirmDialog(
+      context,
+      title: 'حفظ المواقع',
+      message: 'سيُحفظ نقل $n ${n == 1 ? 'عنصر' : 'عناصر'} على الخريطة. المواقع للعرض فقط ولا تشغّل أو توقف أي مضخة. '
+          'يمكنك «تراجع» قبل الحفظ.',
+      confirmLabel: 'حفظ',
+      icon: Icons.check_rounded,
+    );
+  }
+
   Future<void> _saveGeo(BuildContext context) async {
+    if (!await _confirmSave(context, context.read<MapProvider>()) || !context.mounted) return;
     final result = await context.read<MapProvider>().saveGeo();
     if (!context.mounted) return;
     // A refusal (a point outside the land) keeps the edit mode open with the draft, and says why.
@@ -88,6 +104,7 @@ class MapScreen extends StatelessWidget {
   }
 
   Future<void> _save(BuildContext context) async {
+    if (!await _confirmSave(context, context.read<MapProvider>()) || !context.mounted) return;
     final result = await context.read<MapProvider>().save();
     if (!context.mounted) return;
     // A refusal (for example two zones overlapping) keeps the edit mode open with the draft, and says why.
@@ -124,6 +141,13 @@ class MapScreen extends StatelessWidget {
     final editing = provider.editing;
     final real = provider.view == MapView.real;
     final anyEditing = provider.anyEditing;
+    final locked = provider.emergencyActive;
+    final undo = IconButton(
+      key: const ValueKey('map-undo'),
+      tooltip: 'تراجع عن آخر نقل',
+      onPressed: provider.canUndo ? provider.undo : null,
+      icon: const Icon(Icons.undo_rounded),
+    );
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.card,
@@ -141,6 +165,7 @@ class MapScreen extends StatelessWidget {
               Expanded(child: Text('الخريطة', style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800))),
               if (real) ...[
                 if (provider.geoEditing) ...[
+                  undo,
                   OutlinedButton(
                     key: const ValueKey('geo-cancel'),
                     onPressed: provider.geoSaving ? null : provider.cancelGeoEdit,
@@ -149,7 +174,7 @@ class MapScreen extends StatelessWidget {
                   const SizedBox(width: 8),
                   FilledButton.icon(
                     key: const ValueKey('geo-save'),
-                    onPressed: provider.geoSaving ? null : () => _saveGeo(context),
+                    onPressed: provider.geoSaving || locked ? null : () => _saveGeo(context),
                     icon: provider.geoSaving
                         ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.check_rounded),
@@ -157,6 +182,7 @@ class MapScreen extends StatelessWidget {
                   ),
                 ],
               ] else if (editing) ...[
+                undo,
                 OutlinedButton(
                   key: const ValueKey('map-cancel'),
                   onPressed: provider.saving ? null : provider.cancelEdit,
@@ -165,7 +191,7 @@ class MapScreen extends StatelessWidget {
                 const SizedBox(width: 8),
                 FilledButton.icon(
                   key: const ValueKey('map-save'),
-                  onPressed: provider.saving ? null : () => _save(context),
+                  onPressed: provider.saving || locked ? null : () => _save(context),
                   icon: provider.saving
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.check_rounded),
@@ -174,7 +200,7 @@ class MapScreen extends StatelessWidget {
               ] else if (map != null && map.zones.isNotEmpty)
                 FilledButton.tonalIcon(
                   key: const ValueKey('map-edit'),
-                  onPressed: provider.beginEdit,
+                  onPressed: locked ? null : provider.beginEdit,
                   icon: const Icon(Icons.edit_location_alt_rounded),
                   label: const Text('تعديل'),
                 ),
@@ -194,13 +220,33 @@ class MapScreen extends StatelessWidget {
             const SizedBox(height: 8),
             _ApproximateBanner(onSwitch: provider.showReal),
           ],
+          if (map != null && map.zones.isNotEmpty && locked) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('map-emergency-lock'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.danger.withValues(alpha: 0.12),
+                borderRadius: AppDecorations.radiusSmall,
+                border: Border.all(color: AppColors.danger),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_rounded, color: AppColors.danger),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(MapProvider.emergencyLockReasonAr, style: textTheme.bodySmall)),
+                ],
+              ),
+            ),
+          ],
           if (map != null && map.zones.isNotEmpty && real && !anyEditing) ...[
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
                 key: const ValueKey('geo-edit'),
-                onPressed: provider.beginGeoEdit,
+                onPressed: locked ? null : provider.beginGeoEdit,
                 icon: const Icon(Icons.edit_location_alt_rounded),
                 label: const Text('تعديل مواقع الحساسات والمضخات'),
               ),
@@ -210,7 +256,7 @@ class MapScreen extends StatelessWidget {
               width: double.infinity,
               child: OutlinedButton.icon(
                 key: const ValueKey('elements-edit'),
-                onPressed: provider.beginElements,
+                onPressed: locked ? null : provider.beginElements,
                 icon: const Icon(Icons.water_drop_outlined),
                 label: const Text('عناصر الري: المرشّات وخطوط التقطير'),
               ),
@@ -219,7 +265,7 @@ class MapScreen extends StatelessWidget {
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 key: const ValueKey('aerial-open'),
-                onPressed: () => _openAerial(context),
+                onPressed: locked ? null : () => _openAerial(context),
                 icon: const Icon(Icons.photo_library_outlined),
                 label: const Text('صورة جوية للأرض'),
               ),

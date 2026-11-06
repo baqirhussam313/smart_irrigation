@@ -278,6 +278,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         if (mock) ...[const SizedBox(height: 12), const _MockWeatherCard()],
+        const SizedBox(height: 12),
+        GlowCard(
+          key: const ValueKey('satellite-setting'),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: false,
+            onChanged: null,
+            title: const Text('صور الأقمار الصناعية (اختياري)'),
+            subtitle: Text(
+              'غير مفعّلة ولا يوجد مزوّد مدمج. الخريطة تعرض بلاطات OpenStreetMap وصورتك الجوية الخاصة فقط. '
+              'أي مزوّد مستقبلي يُضبط على الخادم ومفتاحه في backend/.env فقط، ولا يوضع مفتاح داخل التطبيق.',
+              style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+            ),
+          ),
+        ),
         const SizedBox(height: 20),
         const SectionTitle('الإشعارات والطقس', icon: Icons.notifications_active_rounded),
         GlowCard(

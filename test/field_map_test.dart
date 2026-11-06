@@ -522,6 +522,8 @@ void main() {
       final draft = provider.rectOf(zone)!;
       await tester.tap(find.byKey(const ValueKey('map-save')));
       await _settle(tester);
+      await tester.tap(find.text('حفظ').last); // the confirmation
+      await _settle(tester);
       expect(provider.editing, isFalse);
       expect((await _mock.getFieldMap()).valueOrNull!.zoneById(zone.zoneId)!.layout, draft);
     });

@@ -141,7 +141,7 @@ class MapProvider extends ChangeNotifier {
   // ---------------------------------------------------------------- edit mode
 
   void beginEdit() {
-    if (_editing || (_map?.zones.isEmpty ?? true)) return;
+    if (_editing || emergencyActive || (_map?.zones.isEmpty ?? true)) return;
     _discardDraft();
     _editing = true;
     _notify();
@@ -157,7 +157,63 @@ class MapProvider extends ChangeNotifier {
     _zoneDraft.clear();
     _sensorDraft.clear();
     _pumpDraft.clear();
+    _history.clear();
   }
+
+  // ---------------------------------------------------------------- undo (both edit modes)
+
+  final List<
+      ({
+        Map<int, Rect> zones,
+        Map<int, Offset> sensors,
+        Map<int, Offset> pumps,
+        Map<int, GeoPoint> geoSensors,
+        Map<int, GeoPoint> geoPumps,
+      })> _history = [];
+
+  static const int _maxHistory = 50;
+
+  bool get canUndo => _history.isNotEmpty;
+
+  /// Remembers the draft as it is now, so one [undo] brings it back. Called once per drag or placement.
+  void checkpoint() {
+    if (!_editing && !_geoEditing) return;
+    _history.add((
+      zones: Map.of(_zoneDraft),
+      sensors: Map.of(_sensorDraft),
+      pumps: Map.of(_pumpDraft),
+      geoSensors: Map.of(_geoSensorDraft),
+      geoPumps: Map.of(_geoPumpDraft),
+    ));
+    if (_history.length > _maxHistory) _history.removeAt(0);
+  }
+
+  /// Takes back the last move or placement of the open draft. Nothing is sent to the server.
+  void undo() {
+    if (_history.isEmpty) return;
+    final last = _history.removeLast();
+    _zoneDraft
+      ..clear()
+      ..addAll(last.zones);
+    _sensorDraft
+      ..clear()
+      ..addAll(last.sensors);
+    _pumpDraft
+      ..clear()
+      ..addAll(last.pumps);
+    _geoSensorDraft
+      ..clear()
+      ..addAll(last.geoSensors);
+    _geoPumpDraft
+      ..clear()
+      ..addAll(last.geoPumps);
+    _notify();
+  }
+
+  /// How many sensors and pumps (and zones, on the plan) the open draft moves.
+  int get pendingChanges => _editing
+      ? _zoneDraft.length + _sensorDraft.length + _pumpDraft.length
+      : _geoSensorDraft.length + _geoPumpDraft.length;
 
   /// Drag: [topLeft] is where the zone's top-left corner should go (map fractions).
   void moveZone(int zoneId, Offset topLeft) {
@@ -201,6 +257,7 @@ class MapProvider extends ChangeNotifier {
       cancelEdit();
       return const Result.success(true);
     }
+    if (emergencyActive) return Result.failure(_emergencyLocked);
     _saving = true;
     _notify();
     final edit = MapLayoutEdit(
@@ -271,6 +328,21 @@ class MapProvider extends ChangeNotifier {
   /// A view switch is refused while a draft is open, so no edit is lost.
   bool get anyEditing => _editing || _geoEditing || _aerialEditing || _elementsEditing;
 
+  /// An emergency stop holds (global or in any zone). Map edits are locked meanwhile so nothing changes on screen
+  /// while the user handles the emergency; cancelling an open draft stays possible.
+  bool get emergencyActive {
+    final map = _map;
+    if (map == null) return false;
+    return map.emergencyStop.active || map.zones.any((z) => z.emergencyStop.active);
+  }
+
+  static const String emergencyLockReasonAr =
+      'إيقاف الطوارئ فعّال: التعديل على الخريطة معطّل حتى تنتهي حالة الطوارئ (تنتهي عند تشغيل مضخة من جديد يدوياً). '
+      'يمكنك إلغاء أي تعديل مفتوح.';
+
+  static const AppException _emergencyLocked =
+      AppException(AppErrorType.refused, emergencyLockReasonAr, code: 'emergency_active');
+
   void showPlan() {
     if (anyEditing) return;
     _manualView = MapView.plan;
@@ -302,7 +374,7 @@ class MapProvider extends ChangeNotifier {
   bool get elementsEditing => _elementsEditing;
 
   void beginElements() {
-    if (anyEditing || view != MapView.real) return;
+    if (anyEditing || emergencyActive || view != MapView.real) return;
     _elementsEditing = true;
     _notify();
   }
@@ -327,7 +399,7 @@ class MapProvider extends ChangeNotifier {
   GeoPoint? pumpGeo(MapPumpItem pump) => _geoPumpDraft[pump.id] ?? pump.geo;
 
   void beginGeoEdit() {
-    if (anyEditing || view != MapView.real) return;
+    if (anyEditing || emergencyActive || view != MapView.real) return;
     _geoEditing = true;
     _notify();
   }
@@ -335,12 +407,14 @@ class MapProvider extends ChangeNotifier {
   void cancelGeoEdit() {
     _geoSensorDraft.clear();
     _geoPumpDraft.clear();
+    _history.clear();
     _geoEditing = false;
     _notify();
   }
 
   String? _checkInside(MapZoneItem zone, GeoPoint point) {
     if (!_geoEditing) return 'وضع تعديل المواقع غير مفعّل.';
+    if (emergencyActive) return emergencyLockReasonAr;
     if (!zone.hasBoundary || !Geo.contains(zone.boundary!, point)) {
       return 'الموقع خارج حدود أرض المجموعة. ضعه داخل الحدود.';
     }
@@ -351,6 +425,7 @@ class MapProvider extends ChangeNotifier {
   String? placeSensor(MapZoneItem zone, MapSensorItem sensor, GeoPoint point) {
     final problem = _checkInside(zone, point);
     if (problem == null) {
+      checkpoint();
       _geoSensorDraft[sensor.id] = point;
       _notify();
     }
@@ -360,6 +435,7 @@ class MapProvider extends ChangeNotifier {
   String? placePump(MapZoneItem zone, MapPumpItem pump, GeoPoint point) {
     final problem = _checkInside(zone, point);
     if (problem == null) {
+      checkpoint();
       _geoPumpDraft[pump.id] = point;
       _notify();
     }
@@ -373,6 +449,7 @@ class MapProvider extends ChangeNotifier {
       cancelGeoEdit();
       return const Result.success(true);
     }
+    if (emergencyActive) return Result.failure(_emergencyLocked);
     _geoSaving = true;
     _notify();
     final result = await _locator.api.saveGeoLayout(
@@ -382,6 +459,7 @@ class MapProvider extends ChangeNotifier {
     if (result.isSuccess) {
       _geoSensorDraft.clear();
       _geoPumpDraft.clear();
+      _history.clear();
       _geoEditing = false;
     }
     _notify();
@@ -457,7 +535,7 @@ class MapProvider extends ChangeNotifier {
   }
 
   void beginAerialEdit() {
-    if (_aerial == null || anyEditing) return;
+    if (_aerial == null || anyEditing || emergencyActive) return;
     _aerialBefore = _aerial;
     _aerialEditing = true;
     _notify();

@@ -68,6 +68,7 @@ class _BoundaryEditorScreenState extends State<BoundaryEditorScreen> {
         context.read<ServiceLocator>().tileProviderFactory?.call(_health) ??
         OsmTileProvider(health: _health);
     _health.addListener(_onTileHealth);
+    if (_ownsHealth) _health.watch();
     final boundary = widget.zone.boundary;
     _points = [...?boundary?.points];
     _landType = boundary?.landType ?? LandType.farmland;

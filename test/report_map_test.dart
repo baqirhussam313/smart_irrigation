@@ -323,7 +323,20 @@ void main() {
     });
 
     test('no raw coordinate is printed anywhere in the report', () async {
-      final text = _pdfText(await _pdf(api, await _data(api)));
+      // Fixed statistics: the mock's random volumes (e.g. "144.3 لتر") must not look like a leaked coordinate.
+      final stats = WeeklyStats(
+        range: StatsRange.daily,
+        points: const [],
+        totalWaterLiters: 100,
+        baselineLiters: 200,
+        waterSavedLiters: 100,
+        fertilizer: const FertilizerSummary(liters: 1, nitrogenGrams: 2, phosphorusGrams: 3, potassiumGrams: 4),
+        soil: const SoilSummary(labelAr: 'جيدة', avgMoisture: 50, avgNitrogen: 40, avgPhosphorus: 20, avgPotassium: 30),
+        activePlantId: '',
+        generatedAt: DateTime(2026, 1, 1),
+      );
+      final built = await ReportService().build(stats: stats, mockMode: true, maps: await _data(api), compress: false);
+      final text = _pdfText(built.valueOrNull!);
       expect(RegExp(r'\d{1,3}\.\d{4,}').hasMatch(text), isFalse); // no 33.3152-style number
       for (final digits in ['33.31', '44.36', '33.3', '44.3']) {
         expect(text.contains(digits), isFalse, reason: digits);

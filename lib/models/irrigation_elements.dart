@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../core/geo.dart';
 import '../core/json.dart';
 
@@ -163,6 +165,57 @@ class ElementDraft {
         'emitter_lph': ?emitterLph,
         'wet_width_m': ?wetWidthM,
       };
+}
+
+/// The figures of a draft element before it is saved: the wizard's preview step. Same formulas as the server, except
+/// that a sprinkler's circle is not clipped to the land here (the server clips it after saving).
+class ElementPreview {
+  const ElementPreview({required this.lines});
+
+  /// Arabic lines, in display order.
+  final List<String> lines;
+
+  static String _n(double v, [int digits = 1]) {
+    final text = v.toStringAsFixed(digits);
+    return text.contains('.') ? text.replaceFirst(RegExp(r'\.?0+$'), '') : text;
+  }
+
+  static ElementPreview of(ElementDraft d) {
+    if (d.kind == ElementKind.sprinkler) {
+      final r = d.radiusM ?? 0, flow = d.flowLpm ?? 0;
+      final area = math.pi * r * r;
+      return ElementPreview(lines: [
+        'النوع: مرشّة',
+        'نصف قطر التغطية: ${_n(r)} م',
+        'مساحة الدائرة: ${_n(area)} م² (قبل قصّها بحدود الأرض)',
+        'التدفق: ${_n(flow, 2)} لتر/دقيقة',
+        if (area > 0) 'معدل الإضافة: ${_n(flow * 60 / area)} ملم/ساعة',
+      ]);
+    }
+    final pts = d.points ?? const <GeoPoint>[];
+    var length = 0.0;
+    if (pts.length >= 2) {
+      final plane = Geo.planeAround(pts.first);
+      for (var i = 1; i < pts.length; i++) {
+        final (x1, y1) = plane.toXy(pts[i - 1]);
+        final (x2, y2) = plane.toXy(pts[i]);
+        length += math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+      }
+    }
+    final spacingM = (d.spacingCm ?? 0) / 100;
+    final emitters = spacingM > 0 ? (length / spacingM).floor() + 1 : 0;
+    final lph = emitters.toDouble() * (d.emitterLph ?? 0);
+    final wetted = length * (d.wetWidthM ?? 0);
+    return ElementPreview(lines: [
+      'النوع: خط تقطير',
+      'عدد النقاط المرسومة: ${pts.length}',
+      'الطول: ${_n(length)} م',
+      'عدد النقاطات: $emitters',
+      'تدفق الخط: ${_n(lph)} لتر/ساعة (${_n(lph / 60, 2)} لتر/دقيقة)',
+      'المساحة المبللة: ${_n(wetted)} م²',
+      if (wetted > 0) 'معدل الإضافة: ${_n(lph / wetted)} ملم/ساعة',
+    ]);
+  }
 }
 
 class PlanCoverage {

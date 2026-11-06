@@ -356,6 +356,17 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('el-flow')), '12');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('el-sheet-ok')));
+      await settle(tester, 3);
+      // step 4, the preview: the figures before anything is saved; "back" returns to the measurements
+      expect(find.byKey(const ValueKey('el-preview')), findsOneWidget);
+      expect(find.textContaining('نصف قطر التغطية: 10 م'), findsOneWidget);
+      expect((await _mock.getIrrigationPlans()).valueOrNull!.single.elements, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('el-preview-back')));
+      await settle(tester, 3);
+      expect(find.byKey(const ValueKey('el-radius')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('el-sheet-ok')));
+      await settle(tester, 3);
+      await tester.tap(find.byKey(const ValueKey('el-preview-save')));
       await settle(tester);
       final circles = tester.widget<CircleLayer>(find.byType(CircleLayer)).circles;
       expect(circles, hasLength(1));
@@ -401,6 +412,9 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('el-emitter')), '2');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('el-sheet-ok')));
+      await settle(tester, 3);
+      expect(find.textContaining('عدد النقاطات'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('el-preview-save')));
       await settle(tester);
       final lines = tester.widget<PolylineLayer>(find.byType(PolylineLayer)).polylines;
       expect(lines.single.points, hasLength(3));
