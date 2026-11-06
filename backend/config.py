@@ -157,6 +157,9 @@ class Settings:
     geo_search_timeout_seconds: float = 8.0
     # Moisture heat map: a cell farther than this from every sensor is shown as "far from any sensor" (a guess).
     heatmap_far_meters: float = 30.0
+    # Device alert: a reported battery_v below this raises "low battery voltage". 3.3 V suits one Li-ion cell (an
+    # ESP32 board on an 18650); set it for your own battery. Alerts only, no pump reads it.
+    low_battery_volts: float = 3.3
 
     def __post_init__(self) -> None:
         self.validate()
@@ -189,6 +192,8 @@ class Settings:
             raise ConfigError("HEATMAP_FAR_METERS must be between 5 and 500.")
         if self.gemini_timeout_seconds <= 0:
             raise ConfigError("GEMINI_TIMEOUT_SECONDS must be positive.")
+        if not 0.5 <= self.low_battery_volts <= 30:
+            raise ConfigError("LOW_BATTERY_VOLTS must be between 0.5 and 30.")
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "Settings":
@@ -221,6 +226,7 @@ class Settings:
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
             gemini_timeout_seconds=_env_float("GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS),
             heatmap_far_meters=_env_float("HEATMAP_FAR_METERS", 30.0),
+            low_battery_volts=_env_float("LOW_BATTERY_VOLTS", 3.3),
             geo_search_enabled=_env_bool("GEO_SEARCH_ENABLED", True),
             geo_user_agent=os.getenv("GEO_USER_AGENT", "smart-irrigation-graduation-project/1.0").strip()
             or "smart-irrigation-graduation-project/1.0",

@@ -374,4 +374,6 @@ def test_the_heat_map_module_imports_no_pump_decision_or_advisor_code():
 def test_no_schema_change_was_needed():
     import db as dbmodule
 
-    assert dbmodule.SCHEMA_VERSION == 9  # the heat map is computed on request and stores nothing
+    # the heat map is computed on request and stores nothing: v10 only added readings.battery_v (device alerts)
+    assert dbmodule.SCHEMA_VERSION == 10
+    assert "moisture" not in dbmodule.MIGRATION_V10 and "heat" not in dbmodule.MIGRATION_V10.lower()

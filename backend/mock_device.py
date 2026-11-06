@@ -129,6 +129,7 @@ class MockDevice:
             "soil_temperature": round(s.soil_temperature, 1),
             "reservoir_level": round(s.reservoir_level, 1),
             "battery": round(s.battery, 1),
+            "battery_v": round(3.0 + 1.2 * s.battery / 100, 2),  # one Li-ion cell: about 3.0 V empty, 4.2 V full
             "wifi_rssi": s.wifi_rssi,
         }
         if scenario == "out_of_range":

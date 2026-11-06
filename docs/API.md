@@ -416,8 +416,15 @@ Body `{"enabled": false}`. When off, the background loop stops fetching weather 
 
 ### `GET /api/alerts?zone_id=`
 Active alerts first, newest first, at most 50:
-`{"id": "a1b2c3d4e5f6", "zone_id": 2, "type": "pipe_leak|pump_failure|sensor_offline|low_battery|sensor_out_of_range", "severity": "info|warning|critical", "message_ar", "created_at", "updated_at", "active", "acknowledged", "resolved_at"}`.
+`{"id": "a1b2c3d4e5f6", "zone_id": 2, "type": "pipe_leak|pump_failure|sensor_offline|low_battery|sensor_out_of_range|device_offline|sensor_silent|low_battery_voltage", "severity": "info|warning|critical", "message_ar", "created_at", "updated_at", "active", "acknowledged", "resolved_at"}`.
 Alerts are raised and resolved per zone.
+
+**Device alerts** (`device_health.py`, alerts only: no pump, rule, decision or Gemini prompt reads them; a failing check is logged and skipped, it can never stop the control loop):
+* `device_offline`: a device of the zone that was heard before has not been heard within `sensor_offline_seconds` (the system's own freshness limit); a device that never connected or is rebooting is not reported. Resolved when it talks again.
+* `sensor_silent`: a sensor of the zone sent no reading within the same limit while its device is online (the device itself is fine). The existing `sensor_offline` still means "no sensor of the zone talks".
+* `low_battery_voltage`: a reading carried `battery_v` below `LOW_BATTERY_VOLTS` (default 3.3 V, one Li-ion cell; 0.5–30). A reading without `battery_v` leaves the alert as it is; one at or above the limit resolves it.
+
+`SCHEMA_VERSION = 10` adds the nullable `readings.battery_v`. Before any migration of an older file the server copies it next to itself (`irrigation_backup_v<old>_before_v<new>.db`, SQLite backup API, WAL included).
 
 ### `GET /api/operations?zone_id=&kind=&since=&until=&limit=`
 The operations log, newest first (user key only). **Read only:** `operations.py` merges records that already exist and writes nothing: the zones' decisions, alerts (raised and resolved) and, from the audit log file named by `LOG_FILE`, only these actions: `pump_start` (also refused ones, with the reason), `pump_stop`, `pump_auto_stop`, `pump_stop_all`, `set_mode`. `kind` is `pump|mode|decision|alert`; `since` / `until` are local days (`YYYY-MM-DD`, inclusive; `422 invalid_range` when reversed); `limit` 1–1000 (default 200).
@@ -499,6 +506,7 @@ is returned (`source: "template"`).
 | `nitrogen`, `phosphorus`, `potassium` | 0–1999 mg/kg |
 | `soil_temperature` | −20–70 °C (optional) |
 | `reservoir_level`, `battery` | 0–100 % (optional) |
+| `battery_v` | 0–30 V, a number (optional; below `LOW_BATTERY_VOLTS` raises `low_battery_voltage`) |
 | `wifi_rssi` | −120–0 dBm (optional) |
 
 Unknown fields, NaN/Infinity and strings are rejected. An out-of-range value returns `422` and raises a `sensor_out_of_range` alert in the sensor's zone. Response: `{"accepted": true, "sensor_id": 2, "commands": {…}}` so the device needs one request per cycle.

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -292,6 +292,29 @@ CREATE INDEX idx_irrigation_elements_zone ON irrigation_elements(zone_id);
 """
 
 
+# Device alerts: the battery voltage a device may report with a reading (volts). Nullable, so every older reading and
+# every device that does not send it keeps working. It only raises an alert; no pump or rule reads it.
+MIGRATION_V10 = """
+ALTER TABLE readings ADD COLUMN battery_v REAL CHECK (battery_v IS NULL OR (battery_v >= 0 AND battery_v <= 30));
+"""
+
+
+def backup_before_upgrade(conn: sqlite3.Connection, path: str, from_version: int) -> Path:
+    """A full copy (SQLite backup API, so the WAL is included) next to the database, before any migration runs."""
+    source = Path(path)
+    target = source.with_name(f"{source.stem}_backup_v{from_version}_before_v{SCHEMA_VERSION}{source.suffix}")
+    n = 1
+    while target.exists():
+        target = source.with_name(f"{source.stem}_backup_v{from_version}_before_v{SCHEMA_VERSION}_{n}{source.suffix}")
+        n += 1
+    copy = sqlite3.connect(str(target))
+    try:
+        conn.backup(copy)
+    finally:
+        copy.close()
+    return target
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -300,6 +323,7 @@ class Database:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._depth = 0
+        self.backup_path: Path | None = None  # set when an older file was copied before a migration
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=15)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -313,6 +337,8 @@ class Database:
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise RuntimeError("database was created by a newer version of the backend")
+            if 0 < version < SCHEMA_VERSION and not self.in_memory:
+                self.backup_path = backup_before_upgrade(self._conn, self.path, version)
             if version == 0:
                 self._conn.executescript("BEGIN;" + SCHEMA_V1 + "PRAGMA user_version = 1; COMMIT;")
                 version = 1
@@ -339,6 +365,9 @@ class Database:
                 version = 8
             if version == 8:
                 self._conn.executescript("BEGIN;" + MIGRATION_V9 + "PRAGMA user_version = 9; COMMIT;")
+                version = 9
+            if version == 9:
+                self._conn.executescript("BEGIN;" + MIGRATION_V10 + "PRAGMA user_version = 10; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

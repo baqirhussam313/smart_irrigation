@@ -9,6 +9,9 @@ IconData alertIcon(AlertType type) => switch (type) {
       AlertType.sensorOffline => Icons.sensors_off_rounded,
       AlertType.lowBattery => Icons.battery_alert_rounded,
       AlertType.sensorOutOfRange => Icons.report_problem_rounded,
+      AlertType.deviceOffline => Icons.wifi_off_rounded,
+      AlertType.sensorSilent => Icons.sensors_off_outlined,
+      AlertType.lowBatteryVoltage => Icons.battery_alert_rounded,
       AlertType.unknown => Icons.notifications_active_rounded,
     };
 

@@ -59,7 +59,7 @@ def test_v7_database_migrates_to_v8_with_null_position_columns(tmp_path):
     conn.close()
     db = Database(path)
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 9
+        assert db.query_one("PRAGMA user_version")["user_version"] == 10  # the current SCHEMA_VERSION
         for table in ("sensors", "pumps"):
             row = db.query_one(f"SELECT * FROM {table}")
             assert row["geo_lat"] is None and row["geo_lon"] is None

@@ -326,11 +326,11 @@ class Store:
     def insert_reading(self, sensor_id: int, device_id: str, zone_id: int | None, now: datetime, data: dict) -> int:
         return self.db.insert(
             "INSERT INTO readings(sensor_id, device_id, zone_id, ts, moisture, nitrogen, phosphorus, potassium,"
-            " soil_temperature, reservoir_level, battery, wifi_rssi) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " soil_temperature, reservoir_level, battery, wifi_rssi, battery_v) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 sensor_id, device_id, zone_id, now.isoformat(), data["moisture"], data["nitrogen"],
                 data["phosphorus"], data["potassium"], data.get("soil_temperature"), data.get("reservoir_level"),
-                data.get("battery"), data.get("wifi_rssi"),
+                data.get("battery"), data.get("wifi_rssi"), data.get("battery_v"),
             ),
         )
 

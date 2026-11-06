@@ -22,6 +22,7 @@ from typing import Callable
 
 from pydantic import ValidationError
 
+import device_health
 import rules
 from config import EMERGENCY_ALL_META_KEY, Settings, emergency_zone_meta_key
 from db import Database
@@ -358,6 +359,12 @@ class SystemController:
             self._raise_alert(zone_id, battery_signal, now)
         else:
             self._resolve_alert(zone_id, "low_battery", now)
+        if data.get("battery_v") is not None:
+            volts_signal = device_health.battery_voltage_signal(data["battery_v"], self.settings.low_battery_volts)
+            if volts_signal:
+                self._raise_alert(zone_id, volts_signal, now)
+            else:
+                self._resolve_alert(zone_id, device_health.LOW_BATTERY_VOLTAGE, now)
 
     def _accept_raw(self, sensor: dict, device: dict, raw: dict, now: datetime) -> bool:
         try:
@@ -459,7 +466,34 @@ class SystemController:
                 self._detect_anomalies(zone, now)
                 if zone["auto_mode"]:
                     self._run_ai(zone, now)
+            self._detect_device_health(now)
             self._maybe_prune(now)
+
+    def _detect_device_health(self, now: datetime) -> None:
+        """Device alerts (alerts only, no pump action): an offline device and a silent sensor, per zone. Anything
+        unexpected here is logged and skipped; it must never stop the control loop above."""
+        try:
+            limit = self.settings.sensor_offline_seconds
+            devices = {d["id"]: d for d in self.store.list_devices()}
+            online = {i: self._device_online(d, now) for i, d in devices.items()}
+            for zone in self.store.list_zones():
+                zid = zone["id"]
+                sensors = self.store.list_sensors(zone_id=zid)
+                ids = {s["device_id"] for s in sensors} | {p["device_id"] for p in self.store.list_pumps(zone_id=zid)}
+                offline = device_health.offline_devices([devices[i] for i in sorted(ids) if i in devices], now, limit, parse_dt)
+                signal = device_health.device_offline_signal(offline)
+                if signal:
+                    self._raise_alert(zid, signal, now)
+                else:
+                    self._resolve_alert(zid, device_health.DEVICE_OFFLINE, now)
+                silent = device_health.silent_sensors(sensors, online, now, limit, parse_dt)
+                signal = device_health.sensor_silent_signal(silent)
+                if signal:
+                    self._raise_alert(zid, signal, now)
+                else:
+                    self._resolve_alert(zid, device_health.SENSOR_SILENT, now)
+        except Exception as exc:  # noqa: BLE001 - an alert check may never break the tick
+            logger.warning("device health check skipped (%s)", type(exc).__name__)
 
     def _account(self, update: rules.SafetyUpdate, now: datetime) -> None:
         """Record the water/fertilizer a pump moved since the last tick."""

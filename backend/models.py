@@ -8,7 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, model_validator
 
 PumpName = Literal["water", "fertilizer"]
-AlertType = Literal["pipe_leak", "pump_failure", "sensor_offline", "low_battery", "sensor_out_of_range"]
+AlertType = Literal[
+    "pipe_leak", "pump_failure", "sensor_offline", "low_battery", "sensor_out_of_range",
+    "device_offline", "sensor_silent", "low_battery_voltage",
+]
 AlertSeverity = Literal["info", "warning", "critical"]
 StatsRange = Literal["daily", "weekly"]
 WeatherScenario = Literal["mild", "hot_summer", "freezing_winter", "cool_day", "rain", "windy"]
@@ -43,6 +46,7 @@ class SensorReadingIn(StrictModel):
     soil_temperature: float | None = Field(default=None, ge=SOIL_TEMP_MIN, le=SOIL_TEMP_MAX)
     reservoir_level: float | None = Field(default=None, ge=0, le=100, description="Tank level %")
     battery: float | None = Field(default=None, ge=0, le=100, description="Battery %")
+    battery_v: StrictFloat | None = Field(default=None, ge=0, le=30, description="Battery voltage (V)")
     wifi_rssi: int | None = Field(default=None, ge=-120, le=0, description="dBm")
 
 

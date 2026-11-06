@@ -6,6 +6,9 @@ enum AlertType {
   sensorOffline('sensor_offline', 'الحساس غير متصل'),
   lowBattery('low_battery', 'بطارية منخفضة'),
   sensorOutOfRange('sensor_out_of_range', 'قراءة خارج المدى'),
+  deviceOffline('device_offline', 'جهاز غير متصل'),
+  sensorSilent('sensor_silent', 'حساس لا يرسل قراءات'),
+  lowBatteryVoltage('low_battery_voltage', 'جهد البطارية منخفض'),
   unknown('unknown', 'تنبيه');
 
   const AlertType(this.apiName, this.labelAr);
