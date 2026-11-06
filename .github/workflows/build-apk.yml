@@ -1,10 +1,14 @@
 # Builds the Android demo APK on GitHub (the development laptop has no Android SDK).
-# Manual only: Actions tab -> "Build APK" -> Run workflow. Nothing runs on push or pull request.
+# Runs by hand: Actions tab -> "Build APK" -> Run workflow. It also runs when this file itself is edited.
 # No secrets, tokens or keys: the app reads its API key from secure storage on the phone, never from the build.
 name: Build APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/build-apk.yml"
 
 permissions:
   contents: read
