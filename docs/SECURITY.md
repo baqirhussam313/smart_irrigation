@@ -52,7 +52,7 @@ Every verdict below points to an automated test you can run (command above).
 - الاختبارات: 498 قبل التدقيق، 545 بعده، كلها ناجحة.
 
 ### 1.5 الحدود المعروفة (بصراحة)
-- **لا HTTPS محلياً.** الحركة بين التطبيق والخادم والأجهزة نص واضح على الشبكة المحلية، والمفاتيح تمر في الترويسات. للإنتاج ضع الخادم خلف وكيل عكسي بـHTTPS (والإصدار Release من التطبيق يقبل `https://` فقط).
+- **لا HTTPS محلياً.** الحركة بين التطبيق والخادم والأجهزة نص واضح على الشبكة المحلية، والمفاتيح تمر في الترويسات. للإنتاج ضع الخادم خلف وكيل عكسي بـHTTPS. التطبيق (بكل نسخه) يقبل `http://` فقط لعنوان محلي (localhost و127.x و10.x و172.16-31.x و192.168.x)، ويطلب `https://` لأي عنوان آخر، ويُفحص ذلك قبل كل طلب ([validators.dart](../lib/core/validators.dart)، اختبار `test/android_config_test.dart` و`unit_test.dart`).
 - **مفتاح مستخدم واحد مشترك**، لا حسابات ولا أدوار ولا مصادقة متعددة العوامل ولا تدوير تلقائي. من يملك المفتاح يتحكم بكل شيء (بما فيه المضخات؛ حدود أمان المضخات تبقى سارية له).
 - **المفتاح في تطبيق الويب:** على الويب يُحفظ مفتاح المستخدم في تخزين المتصفح (`flutter_secure_storage` على الويب ليس حماية قوية)، وأي XSS مستقبلي في الصفحة سيكشفه. على الموبايل يُحفظ في Keychain/Keystore.
 - **مفتاح `API_KEY` في `.env` غير مجزّأ** (يُقارن في الذاكرة بزمن ثابت). رموز الأجهزة ورموز الاقتران فقط مجزّأة. رمز الاقتران من 6 أرقام فتجزئته SHA-256 قابلة للعكس بتجربة المليون احتمال إن تسرّبت القاعدة، لكنه أحادي الاستعمال وينتهي بعد 10 دقائق، وقفل كل IP بعد 5 محاولات خاطئة.
@@ -113,7 +113,7 @@ Every verdict below points to an automated test you can run (command above).
 - Tests: 498 before the audit, 545 after, all passing.
 
 ### 2.5 Known limits (stated plainly)
-- **No HTTPS locally.** App ↔ server ↔ device traffic is plaintext on the LAN and keys travel in headers. For production put the server behind an HTTPS reverse proxy (the Release app accepts `https://` only).
+- **No HTTPS locally.** App ↔ server ↔ device traffic is plaintext on the LAN and keys travel in headers. For production put the server behind an HTTPS reverse proxy. The app (every build) accepts `http://` only for a local address (localhost, 127.x, 10.x, 172.16-31.x, 192.168.x) and requires `https://` for any other host, checked before every request ([validators.dart](../lib/core/validators.dart)).
 - **One shared user key.** No accounts, roles, MFA or automatic rotation. Whoever holds the key controls everything (pump safety limits still bind them).
 - **The key lives in the web app.** On web the user key is kept in browser storage (`flutter_secure_storage` on web is weak protection); a future XSS would expose it. On mobile it is in Keychain/Keystore.
 - **`API_KEY` in `.env` is not hashed** (compared in memory, constant time). Only device tokens and pairing codes are hashed. A 6-digit pairing code hashed with SHA-256 is reversible by brute force if the DB leaks, but it is single-use, expires in 10 minutes, and each IP is locked after 5 wrong attempts.

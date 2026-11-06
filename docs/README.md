@@ -285,9 +285,13 @@ set DB_FILE=data/demo.db& set DEVICE_MODE=mock& .venv\Scripts\python.exe -m uvic
 You can also set the default URL at build time:
 `flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000`.
 
-**HTTP vs HTTPS:** debug builds allow `http://` (debug-only network security
-config). Release builds accept only `https://`; the URL validator enforces this
-too. Put the backend behind HTTPS (reverse proxy) for release.
+**HTTP vs HTTPS (every build, debug and release):** `http://` is accepted only for a local
+address: `localhost`, `127.x.x.x`, `10.x.x.x` (includes the emulator's `10.0.2.2`),
+`172.16–31.x.x` and `192.168.x.x`. Any other host needs `https://`. The Settings validator
+and the HTTP client (before every request) both enforce it (`lib/core/validators.dart`).
+The Android network security config can only list exact hosts, so it allows cleartext to
+`localhost`, `127.0.0.1` and `10.0.2.2` and nothing else. For use outside your own network,
+put the backend behind HTTPS (reverse proxy). Android demo steps: [DEMO_ANDROID.md](DEMO_ANDROID.md).
 
 ## 5. What is mocked vs real
 

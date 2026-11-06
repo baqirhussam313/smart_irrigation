@@ -26,21 +26,70 @@ class _Clock {
 
 void main() {
   group('validateBaseUrl', () {
-    test('accepts emulator and LAN addresses', () {
-      expect(validateBaseUrl('http://10.0.2.2:8000', requireHttps: false), isNull);
-      expect(validateBaseUrl('http://192.168.1.20:8000/', requireHttps: false), isNull);
-      expect(validateBaseUrl('https://garden.example.edu', requireHttps: true), isNull);
+    test('accepts emulator, laptop-on-LAN and https addresses (in every build mode)', () {
+      for (final url in [
+        'http://10.0.2.2:8000',
+        'http://192.168.1.20:8000/',
+        'http://10.1.2.3:8000',
+        'http://172.16.0.5:8000',
+        'http://172.31.255.1:8000',
+        'http://127.0.0.1:8000',
+        'http://localhost:8000',
+        'https://garden.example.edu',
+        'https://8.8.8.8',
+      ]) {
+        expect(validateBaseUrl(url), isNull, reason: url);
+      }
     });
 
     test('rejects malformed or unsafe URLs', () {
-      expect(validateBaseUrl('', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('10.0.2.2:8000', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('ftp://host', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('http://user:pw@host:8000', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('http://host:8000/api', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('http://host:8000?x=1', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('http://300.1.1.1:8000', requireHttps: false), isNotNull);
-      expect(validateBaseUrl('http://host:8000', requireHttps: true), isNotNull);
+      expect(validateBaseUrl(''), isNotNull);
+      expect(validateBaseUrl('10.0.2.2:8000'), isNotNull);
+      expect(validateBaseUrl('ftp://host'), isNotNull);
+      expect(validateBaseUrl('http://user:pw@host:8000'), isNotNull);
+      expect(validateBaseUrl('http://host:8000/api'), isNotNull);
+      expect(validateBaseUrl('http://host:8000?x=1'), isNotNull);
+      expect(validateBaseUrl('http://300.1.1.1:8000'), isNotNull);
+    });
+
+    test('http:// only to the local network: public hosts and addresses need https', () {
+      for (final url in [
+        'http://host:8000',
+        'http://garden.example.edu',
+        'http://8.8.8.8:8000',
+        'http://172.15.0.1:8000',
+        'http://172.32.0.1:8000',
+        'http://192.169.1.1:8000',
+        'http://11.0.0.1:8000',
+      ]) {
+        expect(validateBaseUrl(url), contains('https://'), reason: url);
+      }
+    });
+
+    test('the HTTP client refuses a public http:// address before sending anything', () async {
+      var sent = 0;
+      final client = ApiHttpClient(
+        baseUrl: () => 'http://example.com:8000',
+        apiKey: () async => _testKey,
+        client: MockClient((_) async {
+          sent++;
+          return http.Response('{}', 200);
+        }),
+      );
+      final result = await client.get('/api/status');
+      expect(result.isSuccess, isFalse);
+      expect(result.errorOrNull?.message, contains('الشبكة المحلية'));
+      expect(sent, 0);
+      final local = ApiHttpClient(
+        baseUrl: () => 'http://192.168.1.20:8000',
+        apiKey: () async => _testKey,
+        client: MockClient((_) async {
+          sent++;
+          return http.Response('{}', 200);
+        }),
+      );
+      expect((await local.get('/api/status')).isSuccess, isTrue);
+      expect(sent, 1);
     });
 
     test('normalizes trailing slashes', () {

@@ -8,6 +8,7 @@ import 'package:http_parser/http_parser.dart';
 import '../app/env_config.dart';
 import 'app_exception.dart';
 import 'result.dart';
+import 'validators.dart';
 
 typedef ApiKeyReader = Future<String?> Function();
 
@@ -136,6 +137,9 @@ class ApiHttpClient {
     Duration? timeout,
   }) async {
     final limit = timeout ?? _timeout;
+    // Also covers a saved or build-time address that never went through the Settings validator.
+    final blocked = cleartextPolicyError(_baseUrl());
+    if (blocked != null) return Result.failure(AppException(AppErrorType.validation, blocked));
     final http.Response response;
     try {
       response = await call().timeout(limit);

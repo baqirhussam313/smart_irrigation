@@ -1,8 +1,30 @@
-import 'package:flutter/foundation.dart';
+/// Unencrypted http:// is allowed only to this machine and to private LAN addresses: localhost, 127.x.x.x,
+/// 10.x.x.x (includes the emulator's 10.0.2.2), 172.16-31.x.x and 192.168.x.x. Anything else needs https://.
+/// This is the real gate: Android's network security config cannot express IP ranges, and Dart's HTTP client does not
+/// consult it.
+bool isLocalNetworkHost(String host) {
+  final h = host.toLowerCase();
+  if (h == 'localhost' || h == '::1') return true;
+  if (!_isValidIpv4(h)) return false;
+  final p = h.split('.').map(int.parse).toList();
+  return p[0] == 127 ||
+      p[0] == 10 ||
+      (p[0] == 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] == 192 && p[1] == 168);
+}
+
+/// Arabic reason when [url] would send unencrypted traffic outside the local network, or null when allowed.
+String? cleartextPolicyError(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme != 'http') return null;
+  if (isLocalNetworkHost(uri.host)) return null;
+  return 'http:// مسموح فقط لعنوان على الشبكة المحلية (192.168.x.x أو 10.x.x.x أو 172.16-31.x.x أو localhost). '
+      'لغير ذلك استخدم https://';
+}
 
 /// Validates the backend base URL entered in Settings.
 /// Returns an Arabic error message, or null when the URL is valid.
-String? validateBaseUrl(String? input, {bool requireHttps = kReleaseMode}) {
+String? validateBaseUrl(String? input) {
   final text = input?.trim() ?? '';
   if (text.isEmpty) return 'أدخل عنوان الخادم.';
   final uri = Uri.tryParse(text);
@@ -11,9 +33,6 @@ String? validateBaseUrl(String? input, {bool requireHttps = kReleaseMode}) {
   }
   if (uri.scheme != 'http' && uri.scheme != 'https') {
     return 'يُسمح فقط ببروتوكول http أو https.';
-  }
-  if (requireHttps && uri.scheme != 'https') {
-    return 'نسخة الإصدار تتطلب اتصالاً آمناً (https).';
   }
   if (uri.host.isEmpty) return 'العنوان لا يحتوي على اسم خادم أو IP.';
   if (uri.userInfo.isNotEmpty) return 'لا تضع اسم مستخدم أو كلمة مرور في العنوان.';
@@ -29,7 +48,7 @@ String? validateBaseUrl(String? input, {bool requireHttps = kReleaseMode}) {
   if (_looksLikeIpv4(uri.host) && !_isValidIpv4(uri.host)) {
     return 'عنوان IP غير صالح.';
   }
-  return null;
+  return cleartextPolicyError(text);
 }
 
 /// Trims spaces and the trailing slash so paths can be appended safely.

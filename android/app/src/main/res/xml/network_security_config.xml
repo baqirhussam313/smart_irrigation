@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Release/profile builds: HTTPS only. The debug build overrides this file
-     (src/debug/res/xml) to allow http:// to the local FastAPI server. -->
+<!-- Every build (debug and release): HTTPS by default; plain http:// only to the local machine names below.
+     The config format cannot express IP ranges (192.168.x.x, 10.x.x.x, 172.16-31.x.x): a <domain> is one exact host.
+     The LAN-only rule for those ranges is enforced in the app before every request (lib/core/validators.dart,
+     cleartextPolicyError), which is also what Dart's HTTP client obeys, since it does not read this file.
+     Map tiles use https://tile.openstreetmap.org and are unaffected. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <!-- Android emulator alias for the laptop running the server -->
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
 </network-security-config>
