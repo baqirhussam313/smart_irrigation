@@ -5,6 +5,7 @@ import '../core/app_exception.dart';
 import '../core/result.dart';
 import '../models/irrigation_elements.dart';
 import '../models/plant.dart';
+import '../models/savings_comparison.dart';
 import '../models/weekly_stats.dart';
 import '../services/report_map.dart';
 import '../services/service_locator.dart';
@@ -25,9 +26,14 @@ class StatsProvider extends ChangeNotifier {
   AppException? _error;
   bool _disposed = false;
 
+  SavingsComparison? _comparison;
+
   StatsRange get range => _range;
   int? get zoneId => _zoneId;
   WeeklyStats? get stats => _cache[_key];
+
+  /// The weekly "actual vs fixed schedule" of every zone and in total (from /api/summary, the same calculation).
+  SavingsComparison? get comparison => _comparison;
   bool get loading => _loading;
   bool get exporting => _exporting;
   AppException? get error => _error;
@@ -76,6 +82,8 @@ class StatsProvider extends ChangeNotifier {
       case Failure(:final error):
         _error = error;
     }
+    final summary = (await _locator.api.getSummary(StatsRange.weekly)).valueOrNull;
+    if (summary != null) _comparison = SavingsComparison.of(summary);
     _loading = false;
     _notify();
   }

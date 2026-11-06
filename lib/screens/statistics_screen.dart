@@ -10,6 +10,7 @@ import '../providers/stats_provider.dart';
 import '../providers/zones_provider.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/glow_card.dart';
+import '../widgets/savings_comparison_card.dart';
 import '../widgets/water_chart.dart';
 
 /// الإحصائيات — water consumption chart, soil/fertilizer summaries and the PDF report.
@@ -169,6 +170,10 @@ class StatisticsScreen extends StatelessWidget {
                 key: const ValueKey('stats-saving-excluded'),
                 style: textTheme.bodySmall?.copyWith(color: AppColors.warning),
               ),
+            if (provider.comparison != null) ...[
+              const SizedBox(height: 16),
+              SavingsComparisonCard(comparison: provider.comparison!),
+            ],
             const SizedBox(height: 20),
             const SectionTitle('جودة التربة', icon: Icons.landscape_rounded),
             _SoilCard(soil: stats.soil),
