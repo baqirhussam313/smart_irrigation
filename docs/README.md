@@ -258,8 +258,12 @@ probability so the AI shows "تم تأجيل الري بسبب احتمال مط
 cd backend
 .venv\Scripts\python.exe scripts\seed_demo.py              # writes data/demo.db
 # run the server on it (your real data/irrigation.db is not touched):
+#   PowerShell (the VS Code terminal):
+$env:DB_FILE='data/demo.db'; $env:DEVICE_MODE='mock'; .venv\Scripts\python.exe -m uvicorn main:app --port 8000
+#   cmd:
 set DB_FILE=data/demo.db& set DEVICE_MODE=mock& .venv\Scripts\python.exe -m uvicorn main:app --port 8000
-# back to your own data: close the server and start it again without DB_FILE (or with DB_FILE=data/irrigation.db)
+# back to your own data: close the server and start it again without DB_FILE (or with DB_FILE=data/irrigation.db).
+# In PowerShell the variables stay for that terminal: run  Remove-Item Env:DB_FILE, Env:DEVICE_MODE  or open a new terminal.
 ```
 
 * It only writes the `--out` file (default `data/demo.db`), refuses `irrigation.db` and any path outside `backend/data`, and never deletes: an existing file stops it, and `--replace` first renames the old one to `<name>_before_<time>.db`.

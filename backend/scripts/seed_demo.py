@@ -7,7 +7,8 @@ and pumps placed inside their land, sprinklers and drip lines, and a week of his
 
 Then run the server on it (simulated sensors keep the numbers moving):
 
-    set DB_FILE=data/demo.db& set DEVICE_MODE=mock& .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
+    PowerShell:  $env:DB_FILE='data/demo.db'; $env:DEVICE_MODE='mock'; .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
+    cmd:         set DB_FILE=data/demo.db& set DEVICE_MODE=mock& .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
 
 Safety:
 - It only ever writes the --out file. It refuses the real database (irrigation.db) and any file that is not inside
