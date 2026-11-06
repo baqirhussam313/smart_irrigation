@@ -250,6 +250,22 @@ Then start the water pump from the app. After about 90 s the backend raises a
 `pipe_leak` alert and stops the pump. `{"scenario": "rain"}` forces an 80 % rain
 probability so the AI shows "تم تأجيل الري بسبب احتمال مطر 80%".
 
+### 3b. بيانات العرض (demo database)
+
+`backend/scripts/seed_demo.py` builds a **separate** database for presentations: three named zones (الحديقة الأمامية، ممر الورد، سياج الياسمين — one L-shaped) with plants, land boundaries near the default location, simulated devices, sensors and pumps placed inside their land, sprinklers and drip lines, and a week of history.
+
+```bash
+cd backend
+.venv\Scripts\python.exe scripts\seed_demo.py              # writes data/demo.db
+# run the server on it (your real data/irrigation.db is not touched):
+set DB_FILE=data/demo.db& set DEVICE_MODE=mock& .venv\Scripts\python.exe -m uvicorn main:app --port 8000
+# back to your own data: close the server and start it again without DB_FILE (or with DB_FILE=data/irrigation.db)
+```
+
+* It only writes the `--out` file (default `data/demo.db`), refuses `irrigation.db` and any path outside `backend/data`, and never deletes: an existing file stops it, and `--replace` first renames the old one to `<name>_before_<time>.db`.
+* It does not read `backend/.env` (an in-process server with throwaway keys fills it through the public API, so every validation applies). Your real `API_KEY` and `DEVICE_TOKEN` work with the demo database; the built-in device takes `DEVICE_TOKEN` on start.
+* The Kc values are illustrative and say so in their source note. Volumes of the generated history are marked as estimated.
+
 ## 4. Connecting the app to the backend
 
 1. Start the backend with `--host 0.0.0.0`.
