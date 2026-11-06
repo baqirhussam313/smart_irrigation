@@ -1,0 +1,82 @@
+# Builds the Android demo APK on GitHub (the development laptop has no Android SDK).
+# Manual only: Actions tab -> "Build APK" -> Run workflow. Nothing runs on push or pull request.
+# No secrets, tokens or keys: the app reads its API key from secure storage on the phone, never from the build.
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The exact Flutter used on the development machine (flutter --version): tag 3.47.8, framework revision 737ba8f885.
+  FLUTTER_VERSION: "3.47.8"
+  FLUTTER_REVISION: "737ba8f885dc774b53b442759999a312c9461e4e"
+  # The same local time zone as the development machine, so date-based tests see the same days.
+  TZ: Asia/Baghdad
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Java 17
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Flutter ${{ env.FLUTTER_VERSION }} (exact tag, revision checked)
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          actual="$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)"
+          if [ "$actual" != "$FLUTTER_REVISION" ]; then
+            echo "Flutter tag $FLUTTER_VERSION points to $actual, expected $FLUTTER_REVISION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Flutter setup
+        run: |
+          flutter config --no-analytics
+          flutter --version
+          # The runner's preinstalled Android SDK (ANDROID_HOME); accept its licenses for the build.
+          yes | flutter doctor --android-licenses > /dev/null || true
+          flutter doctor -v
+
+      - name: Gradle memory for the runner
+        # android/gradle.properties asks for an 8 GB heap (Flutter template default), more than a small runner has.
+        # The user-level file takes precedence, for this runner only.
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError" > ~/.gradle/gradle.properties
+
+      - name: flutter pub get
+        run: flutter pub get --enforce-lockfile
+
+      - name: flutter analyze
+        run: flutter analyze
+
+      - name: flutter test
+        run: flutter test
+
+      - name: flutter build apk --release
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smart-irrigation-apk-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7

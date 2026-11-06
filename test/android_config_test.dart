@@ -36,7 +36,8 @@ void main() {
   });
 
   test('no API key ships in the APK: only fonts are bundled and the key is read from secure storage only', () {
-    final pubspec = File('pubspec.yaml').readAsStringSync();
+    // Line endings differ by checkout (CRLF with core.autocrlf on Windows, LF on Linux CI).
+    final pubspec = File('pubspec.yaml').readAsStringSync().replaceAll('\r\n', '\n');
     final assets = RegExp(r'^  assets:\n((?:    - .+\n)+)', multiLine: true).firstMatch(pubspec)!.group(1)!;
     expect(assets.trim().split('\n').map((l) => l.trim()), ['- assets/fonts/']);
     final bundled = Directory('assets').listSync(recursive: true).whereType<File>();
