@@ -23,7 +23,7 @@ _UPDATABLE: dict[str, frozenset[str]] = {
     "devices": frozenset(
         {
             "name", "token_hash", "simulated", "last_seen", "wifi_rssi", "reboot_until", "pending_reboot",
-            "pending_sync", "paired", "hardware_id",
+            "pending_sync", "paired", "hardware_id", "device_type",
         }
     ),
     "plants": frozenset(
@@ -107,12 +107,12 @@ class Store:
 
     def create_device(
         self, device_id: str, name: str, token_hash: str, simulated: bool, is_legacy: bool, now: datetime,
-        paired: bool = True,
+        paired: bool = True, device_type: str = "generic",
     ) -> None:
         self.db.execute(
-            "INSERT INTO devices(id, name, token_hash, simulated, is_legacy, created_at, paired)"
-            " VALUES(?, ?, ?, ?, ?, ?, ?)",
-            (device_id, name, token_hash, int(simulated), int(is_legacy), now.isoformat(), int(paired)),
+            "INSERT INTO devices(id, name, token_hash, simulated, is_legacy, created_at, paired, device_type)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (device_id, name, token_hash, int(simulated), int(is_legacy), now.isoformat(), int(paired), device_type),
         )
 
     # ------------------------------------------------------------ pairing codes (hashes only)
@@ -312,7 +312,46 @@ class Store:
         self._update_row("pumps", pump_id, fields)
 
     def delete_pump(self, pump_id: int) -> None:
+        self.db.execute("DELETE FROM pump_commands WHERE pump_id = ?", (pump_id,))
         self.db.execute("DELETE FROM pumps WHERE id = ?", (pump_id,))
+
+    # ------------------------------------------------------------ relay pump commands
+
+    def pump_device_type(self, pump_id: int) -> str | None:
+        """The type of the device that owns this pump ('generic' when never set); None when the pump does not exist."""
+        row = self.db.query_one(
+            "SELECT d.device_type FROM pumps p JOIN devices d ON d.id = p.device_id WHERE p.id = ?", (pump_id,)
+        )
+        return None if row is None else (row["device_type"] or "generic")
+
+    def add_pump_command(self, command: dict) -> None:
+        self.db.execute(
+            "INSERT INTO pump_commands(command_id, pump_id, action, duration_sec, reason, created_at, expires_at)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (
+                command["command_id"], command["pump_id"], command["action"], command["duration_sec"],
+                command.get("reason"), command["created_at"].isoformat(), command["expires_at"].isoformat(),
+            ),
+        )
+
+    def latest_pump_command(self, pump_id: int) -> dict | None:
+        return self.db.query_one("SELECT * FROM pump_commands WHERE pump_id = ? ORDER BY id DESC LIMIT 1", (pump_id,))
+
+    def get_pump_command(self, command_id: str) -> dict | None:
+        return self.db.query_one("SELECT * FROM pump_commands WHERE command_id = ?", (command_id,))
+
+    def ack_pump_command(self, command_id: str, now: datetime, state: str, detail: str | None) -> None:
+        self.db.execute(
+            "UPDATE pump_commands SET acked_at = ?, ack_state = ?, ack_detail = ? WHERE command_id = ?",
+            (now.isoformat(), state, detail, command_id),
+        )
+
+    def prune_pump_commands(self, before: datetime) -> None:
+        """Old commands go, but the newest one of every pump stays (it is the pump's current command)."""
+        self.db.execute(
+            "DELETE FROM pump_commands WHERE created_at < ? AND id NOT IN (SELECT MAX(id) FROM pump_commands GROUP BY pump_id)",
+            (before.isoformat(),),
+        )
 
     def save_pump_runtime(self, pump_id: int, runtime: dict[str, Any]) -> None:
         assignments = ", ".join(f"{column} = ?" for column in _PUMP_RUNTIME_COLUMNS)
@@ -356,6 +395,7 @@ class Store:
         """Drop old resolved alerts and old decision log rows."""
         self.db.execute("DELETE FROM alerts WHERE active = 0 AND updated_at < ?", (before.isoformat(),))
         self.db.execute("DELETE FROM decisions WHERE ts < ?", (before.isoformat(),))
+        self.prune_pump_commands(before)
 
     # ------------------------------------------------------------ alerts
 

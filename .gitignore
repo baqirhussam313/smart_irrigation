@@ -53,3 +53,6 @@ app.*.map.json
 !.env.example
 
 .vscode/
+
+# Firmware secrets (Wi-Fi password, device token): copy firmware/*/secrets.example.h to secrets.h
+firmware/**/secrets.h

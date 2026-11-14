@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_V1 = """
 CREATE TABLE meta (
@@ -299,6 +299,29 @@ ALTER TABLE readings ADD COLUMN battery_v REAL CHECK (battery_v IS NULL OR (batt
 """
 
 
+# Relay devices (an ESP32 that switches one pump through a relay). devices.device_type is NULL ('generic') for every device
+# that existed before, so nothing changes for them. pump_commands records what a relay was told (on or off, for how many
+# seconds) and whether the board confirmed it. A command is written only AFTER the pump safety checks (maximum run,
+# cooldown, daily cap) have passed, and its length never exceeds the pump's own deadline; the board decides nothing.
+MIGRATION_V11 = """
+ALTER TABLE devices ADD COLUMN device_type TEXT CHECK (device_type IS NULL OR device_type IN ('generic', 'relay_esp32'));
+CREATE TABLE pump_commands (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    command_id   TEXT NOT NULL UNIQUE,
+    pump_id      INTEGER NOT NULL REFERENCES pumps(id) ON DELETE CASCADE,
+    action       TEXT NOT NULL CHECK (action IN ('on', 'off')),
+    duration_sec INTEGER NOT NULL CHECK (duration_sec >= 0 AND duration_sec <= 86400),
+    reason       TEXT,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    acked_at     TEXT,
+    ack_state    TEXT CHECK (ack_state IS NULL OR ack_state IN ('applied', 'failed')),
+    ack_detail   TEXT
+);
+CREATE INDEX idx_pump_commands_pump ON pump_commands(pump_id, id);
+"""
+
+
 def backup_before_upgrade(conn: sqlite3.Connection, path: str, from_version: int) -> Path:
     """A full copy (SQLite backup API, so the WAL is included) next to the database, before any migration runs."""
     source = Path(path)
@@ -368,6 +391,9 @@ class Database:
                 version = 9
             if version == 9:
                 self._conn.executescript("BEGIN;" + MIGRATION_V10 + "PRAGMA user_version = 10; COMMIT;")
+                version = 10
+            if version == 10:
+                self._conn.executescript("BEGIN;" + MIGRATION_V11 + "PRAGMA user_version = 11; COMMIT;")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

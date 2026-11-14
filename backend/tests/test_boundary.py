@@ -506,7 +506,7 @@ def test_v6_database_migrates_to_v7_with_null_boundary_columns(tmp_path):
     conn.close()
     db = Database(path)
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 10  # the current SCHEMA_VERSION
+        assert db.query_one("PRAGMA user_version")["user_version"] == 11  # the current SCHEMA_VERSION
         zone = db.query_one("SELECT * FROM zones")
         assert zone["name"] == "حديقة" and zone["area_m2"] == 120
         for column in ("boundary_json", "land_type", "boundary_area_m2", "center_lat", "center_lon"):

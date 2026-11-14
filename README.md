@@ -5,6 +5,7 @@ Flutter app (Arabic, RTL, dark) + FastAPI backend. Runs fully on simulated data.
 
 - Setup, run, mock/real switch, phone connection: [docs/README.md](docs/README.md)
 - API contract: [docs/API.md](docs/API.md)
+- ESP32 boards (sensor board and relay pump board): trial steps in [firmware/README.md](firmware/README.md), device contract in [docs/ESP32_CONTRACT.md](docs/ESP32_CONTRACT.md)
 - Project rules: [CLAUDE.md](CLAUDE.md)
 
 Quick start:

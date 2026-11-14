@@ -73,6 +73,9 @@ from models import (
     PlaceSearchRequest,
     PlaceSearchResponse,
     PlantUpdate,
+    PumpCommandAckIn,
+    PumpCommandAckOut,
+    PumpCommandOut,
     PumpCreate,
     PumpInfo,
     PumpPositionResult,
@@ -591,7 +594,7 @@ def create_app(
 
     @api.post("/devices", response_model=DeviceCreated, status_code=201)
     def register_device(body: DeviceCreate, request: Request) -> dict:
-        return controller.register_device(body.name, body.simulated, "admin", client_ip(request))
+        return controller.register_device(body.name, body.simulated, "admin", client_ip(request), body.device_type)
 
     @api.get("/devices", response_model=list[DeviceInfo])
     def list_devices() -> list[dict]:
@@ -599,7 +602,7 @@ def create_app(
 
     @api.post("/devices/pairing-code", response_model=PairingCode, status_code=201)
     def create_pairing_code(body: PairingCodeRequest, request: Request) -> dict:
-        return controller.create_pairing(body.name, "admin", client_ip(request))
+        return controller.create_pairing(body.name, "admin", client_ip(request), body.device_type)
 
     @api.post("/devices/{device_id}/pairing-code", response_model=PairingCode)
     def renew_pairing_code(request: Request, device_id: str = Path(pattern=r"^[A-Za-z0-9_\-]{1,64}$")) -> dict:
@@ -800,6 +803,18 @@ def create_app(
         controller.tick()
         controller.heartbeat(device["id"])
         return controller.device_commands(device["id"])
+
+    # --- relay boards (device_type = relay_esp32): the board follows ONE command and confirms it. Both routes answer
+    # 409 wrong_device_type to every other kind of device. Details: docs/ESP32_CONTRACT.md
+    @device_api.get("/pump-command", response_model=PumpCommandOut)
+    def pump_command(device: dict = Depends(require_device_token)) -> dict:
+        return controller.relay_command(device)
+
+    @device_api.post("/pump-command/ack", response_model=PumpCommandAckOut)
+    def pump_command_ack(
+        body: PumpCommandAckIn, request: Request, device: dict = Depends(require_device_token)
+    ) -> dict:
+        return controller.relay_ack(device, body.command_id, body.state, body.detail, client_ip(request))
 
     app.include_router(pair_api)
     app.include_router(api)

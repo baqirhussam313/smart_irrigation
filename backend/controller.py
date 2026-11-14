@@ -27,6 +27,7 @@ import rules
 from config import EMERGENCY_ALL_META_KEY, Settings, emergency_zone_meta_key
 from db import Database
 from mock_device import MockDevice
+from relay import RELAY_DEVICE_TYPE, RelayCommands, device_type_of
 from models import (
     AI_KC_NOTE,
     LocationUpdate,
@@ -94,6 +95,7 @@ class SystemController:
         self.audit = audit
         self.db = db
         self.store = Store(db)
+        self.relay = RelayCommands(self.store, audit)  # writes commands for relay_esp32 boards; never starts a pump itself
         self.lock = threading.RLock()
         self.mock = settings.device_mode == "mock"
         self.rng = random.Random(settings.sim_seed)
@@ -164,6 +166,7 @@ class SystemController:
                 day=date.fromisoformat(pump["day"]) if pump["day"] else None,
                 started_by=pump["started_by"],
             )
+            was_running = runtime.running
             if runtime.running:
                 runtime.running = False
                 runtime.started_at = runtime.deadline = runtime.accounted_until = runtime.started_by = None
@@ -171,6 +174,8 @@ class SystemController:
                 runtime.last_stop_reason = "server_restart"
             self.safety.add_pump(pump["id"], self._spec_for(pump), runtime)
             self._persist_pump(pump["id"])
+            if was_running:
+                self.relay.ensure_off(pump["id"], now, "server_restart")
 
     @staticmethod
     def _spec_for(pump: dict) -> rules.PumpSpec:
@@ -449,6 +454,57 @@ class SystemController:
                 self.store.update_device(device_id, pending_reboot=0, pending_sync=0)
             return commands
 
+    # ------------------------------------------------------------ relay boards (device_type = relay_esp32)
+
+    @staticmethod
+    def _require_relay(device: dict) -> None:
+        if device_type_of(device) != RELAY_DEVICE_TYPE:
+            raise ApiError(409, "wrong_device_type", "هذا المسار لأجهزة الريلاي (relay_esp32) فقط.")
+
+    def relay_command(self, device: dict) -> dict:
+        """What a relay board should do now. Asking is also its heartbeat: a board that polls is alive."""
+        with self.lock, self.db.transaction():
+            self._require_relay(device)
+            self.tick()  # accounts time, applies deadlines and alarms first, so the answer is never stale
+            now = self.clock()
+            self.store.mark_device_seen(device["id"], now)
+            pumps = self.store.list_pumps(device_id=device["id"])
+            if not pumps:
+                return self.relay.no_pump_view(now)
+            pump_id = pumps[0]["id"]  # one relay, one pump (enforced when the pump is created)
+            running = self.safety.is_running(pump_id)
+            stop_reason = None if running else self.safety.pumps[pump_id].last_stop_reason
+            return self.relay.view(self.relay.current(pump_id, now, running, stop_reason), now)
+
+    def relay_ack(self, device: dict, command_id: str, state: str, detail: str | None, ip: str) -> dict:
+        """The board's confirmation. A `failed` one for the pump's current run stops the pump: the server must not
+        keep counting water (or keep the pump 'running' in the app) that the board refused to pump."""
+        with self.lock, self.db.transaction():
+            self._require_relay(device)
+            self.tick()
+            now = self.clock()
+            self.store.mark_device_seen(device["id"], now)
+            command = self.store.get_pump_command(command_id)
+            pump = self.store.get_pump(command["pump_id"]) if command else None
+            if command is None or pump is None or pump["device_id"] != device["id"]:  # same answer for "not yours"
+                raise ApiError(404, "command_not_found", "الأمر غير موجود لهذا الجهاز.")
+            self.store.ack_pump_command(command_id, now, state, detail)
+            latest = self.store.latest_pump_command(pump["id"])
+            stopped = bool(
+                state == "failed" and command["action"] == "on" and latest is not None and latest["id"] == command["id"]
+                and self.safety.is_running(pump["id"])
+            )
+            if stopped:
+                self._stop_pump(pump["id"], now, "device_failed")
+            self.audit.log(
+                f"device:{device['id']}", "pump_command_ack", "ok", ip=ip,
+                params={
+                    "pump_id": pump["id"], "command_id": command_id, "state": state, "detail": detail,
+                    "pump_stopped": stopped,
+                },
+            )
+            return {"ok": True, "command_id": command_id, "acked": True, "pump_stopped": stopped}
+
     # ------------------------------------------------------------ tick
 
     def tick(self) -> None:
@@ -510,6 +566,7 @@ class SystemController:
                 self._persist_pump(pump_id)
         for pump_id, reason in update.auto_stopped:
             self._run_baselines.pop(pump_id, None)
+            self.relay.ensure_off(pump_id, now, reason)
             self.audit.log("system", "pump_auto_stop", "ok", params={"pump_id": pump_id, "reason": reason})
 
     def _stop_pump(self, pump_id: int, now: datetime, reason: str) -> bool:
@@ -517,11 +574,15 @@ class SystemController:
         stopped = self.safety.stop(pump_id, now, reason)
         self._run_baselines.pop(pump_id, None)
         self._persist_pump(pump_id)
+        self.relay.ensure_off(pump_id, now, reason)  # a relay board is told too (emergency stop included)
         return stopped
 
     def _start_pump(self, pump: dict, now: datetime, actor: str) -> None:
         self.safety.start(pump["id"], now, actor)
         self._persist_pump(pump["id"])
+        deadline = self.safety.pumps[pump["id"]].deadline
+        if deadline is not None:  # the relay command lasts at most until the pump's own safety deadline
+            self.relay.issue_on(pump["id"], now, deadline, actor)
         if pump["kind"] == "water" and pump["zone_id"] is not None:
             reading = self.zone_reading(pump["zone_id"], now)
             self._run_baselines[pump["id"]] = rules.RunBaseline(
@@ -1142,6 +1203,7 @@ class SystemController:
             "device_id": device["id"],
             "name": device["name"],
             "simulated": bool(device["simulated"]),
+            "device_type": device_type_of(device),
             "paired": bool(device["paired"]),
             "pairing_expires_at": None if device["paired"] else parse_dt(self.store.last_code_expiry(device["id"])),
             "online": self._device_online(device, now),
@@ -1151,7 +1213,9 @@ class SystemController:
             "pump_ids": [p["id"] for p in self.store.list_pumps(device_id=device["id"])],
         }
 
-    def register_device(self, name: str, simulated: bool | None, actor: str, ip: str) -> dict:
+    def register_device(
+        self, name: str, simulated: bool | None, actor: str, ip: str, device_type: str = "generic"
+    ) -> dict:
         """Register a device and return its one-time token. Devices are identified by this token only."""
         with self.lock, self.db.transaction():
             if simulated is None:
@@ -1161,9 +1225,12 @@ class SystemController:
             now = self.clock()
             device_id = f"dev_{uuid.uuid4().hex[:12]}"
             token = secrets.token_urlsafe(32)
-            self.store.create_device(device_id, name, hash_token(token), simulated, False, now)
+            self.store.create_device(device_id, name, hash_token(token), simulated, False, now, device_type=device_type)
             self.store.create_sensor(device_id, "حساس التربة", None, now)
-            self.audit.log(actor, "device_register", "ok", ip=ip, params={"device_id": device_id, "name": name})
+            self.audit.log(
+                actor, "device_register", "ok", ip=ip,
+                params={"device_id": device_id, "name": name, "device_type": device_type},
+            )
             view = self._device_view(self.store.get_device(device_id), now)  # type: ignore[arg-type]
             view["token"] = token
             return view
@@ -1186,17 +1253,21 @@ class SystemController:
         view.update(code=code, expires_in_seconds=PAIRING_CODE_SECONDS)
         return view
 
-    def create_pairing(self, name: str, actor: str, ip: str) -> dict:
+    def create_pairing(self, name: str, actor: str, ip: str, device_type: str = "generic") -> dict:
         """A new device that waits for its hardware: returns the single-use code to type into the device."""
         with self.lock, self.db.transaction():
             now = self.clock()
             device_id = f"dev_{uuid.uuid4().hex[:12]}"
             # The placeholder token hash belongs to a random value nobody knows, so the waiting device cannot log in.
             self.store.create_device(
-                device_id, name, hash_token(secrets.token_urlsafe(32)), False, False, now, paired=False
+                device_id, name, hash_token(secrets.token_urlsafe(32)), False, False, now, paired=False,
+                device_type=device_type,
             )
             code, _ = self._new_code(device_id, now)
-            self.audit.log(actor, "device_pairing_requested", "ok", ip=ip, params={"device_id": device_id, "name": name})
+            self.audit.log(
+                actor, "device_pairing_requested", "ok", ip=ip,
+                params={"device_id": device_id, "name": name, "device_type": device_type},
+            )
             return self._pairing_view(device_id, code, now)
 
     def renew_pairing(self, device_id: str, actor: str, ip: str) -> dict:
@@ -1339,6 +1410,10 @@ class SystemController:
     def create_pump(self, data: PumpCreate, actor: str, ip: str) -> dict:
         with self.lock, self.db.transaction():
             self._require_paired(data.device_id)
+            if device_type_of(self.store.get_device(data.device_id)) == RELAY_DEVICE_TYPE and self.store.list_pumps(
+                device_id=data.device_id
+            ):
+                raise ApiError(409, "relay_single_pump", "جهاز الريلاي يتحكم بمضخة واحدة فقط (ريلاي واحد).")
             if data.zone_id is not None and self.store.get_zone(data.zone_id) is None:
                 raise ApiError(404, "zone_not_found", "المنطقة غير موجودة.")
             name = data.name or _KIND_AR[data.kind]

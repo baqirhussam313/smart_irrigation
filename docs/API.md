@@ -7,7 +7,7 @@ Timestamps are ISO-8601 UTC. Interactive docs: `/docs` (only when `ENABLE_DOCS=t
 
 | Concept | Meaning |
 |---|---|
-| **Device** | A microcontroller, registered with `POST /api/devices`. It authenticates with its own token and is identified by that token only, never by its IP address. |
+| **Device** | A microcontroller, registered with `POST /api/devices`. It authenticates with its own token and is identified by that token only, never by its IP address. `device_type` is `generic` (default) or `relay_esp32`, an ESP32 with one relay that switches one pump and follows `GET /api/device/pump-command` (see [ESP32_CONTRACT.md](ESP32_CONTRACT.md)). |
 | **Sensor** | A soil sensor (moisture + NPK) on a device. Belongs to at most one zone. |
 | **Pump** | A `water` or `fertilizer` pump on a device. Belongs to one zone at a time; a pump without a zone cannot be started. |
 | **Zone** | An irrigated area: `name`, `plant_id`, `sensor_ids`, `pump_ids`, `area_m2`, irrigation efficiency. Each zone has its own AI decisions, statistics and alerts. |
@@ -41,8 +41,8 @@ Rate limit, except `POST /api/pump/stop-all` which is never limited: a request w
 | 400 | `confirmation_required`, `empty_file` |
 | 401 | `unauthorized` |
 | 403 | `sensor_not_owned` (a device wrote to another device's sensor) |
-| 404 | `zone_not_found`, `plant_not_found`, `template_not_found`, `pump_not_found`, `sensor_not_found`, `device_not_found`, `alert_not_found`, `no_readings` |
-| 409 | map: `layout_overlap`, `not_in_zone`; safety refusal: `device_offline`, `cooldown_active`, `daily_cap_reached`, `reservoir_low`, `auto_mode_active`; conflicts: `zone_name_taken`, `pump_already_assigned`, `sensor_already_assigned`, `not_mock_mode` |
+| 404 | `zone_not_found`, `plant_not_found`, `template_not_found`, `pump_not_found`, `sensor_not_found`, `device_not_found`, `alert_not_found`, `no_readings`, `command_not_found` (a relay board confirmed a command that is not its own) |
+| 409 | map: `layout_overlap`, `not_in_zone`; safety refusal: `device_offline`, `cooldown_active`, `daily_cap_reached`, `reservoir_low`, `auto_mode_active`; conflicts: `zone_name_taken`, `pump_already_assigned`, `sensor_already_assigned`, `not_mock_mode`, `relay_single_pump` (a `relay_esp32` device has one pump), `wrong_device_type` (a relay route called by another kind of device) |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` |
 | 422 | `validation_error` (with `fields: [{field, type, message}]`), `pump_id_required`, `simulation_unavailable`, `not_a_leaf`, `duplicate_ids`, `layout_out_of_bounds` |
@@ -233,16 +233,16 @@ Volumes are `flow × run time`. Each pump has `flow_lpm`, **null by default**. W
 ## Devices, sensors, pumps (`X-API-Key`)
 
 ### `POST /api/devices` (201)
-Body `{"name": "حقل الشمال", "simulated": false}`. `simulated` is only allowed in mock mode, where it defaults to `true`.
+Body `{"name": "حقل الشمال", "simulated": false, "device_type": "generic"}`. `simulated` is only allowed in mock mode, where it defaults to `true`. `device_type` is optional: `generic` (default) or `relay_esp32` (a board with one relay and one pump; anything else is `422`). Every device response carries `device_type`.
 ```json
-{"device_id": "dev_a1b2c3d4e5f6", "name": "حقل الشمال", "simulated": false, "online": false,
+{"device_id": "dev_a1b2c3d4e5f6", "name": "حقل الشمال", "simulated": false, "device_type": "generic", "online": false,
  "last_seen": null, "created_at": "...", "sensor_ids": [2], "pump_ids": [],
  "token": "…shown once…"}
 ```
 A default sensor is created with the device. Store `token` on the device; it cannot be retrieved again.
 
 ### `POST /api/devices/pairing-code` (201) · `POST /api/devices/{id}/pairing-code`
-Pair a device by a short code (user key). Body `{"name": "..."}`. Creates a device that **waits** (`paired: false`) and returns the usual device fields plus `code` (six digits, shown once) and `expires_in_seconds` (600). The second form issues a new code for a device that has not paired yet (the old code stops working; `409 device_already_paired` otherwise). A waiting device refuses sensors and pumps (`409 device_not_paired`).
+Pair a device by a short code (user key). Body `{"name": "...", "device_type": "generic"}` (`device_type` optional, as above). Creates a device that **waits** (`paired: false`) and returns the usual device fields plus `code` (six digits, shown once) and `expires_in_seconds` (600). The second form issues a new code for a device that has not paired yet (the old code stops working; `409 device_already_paired` otherwise). A waiting device refuses sensors and pumps (`409 device_not_paired`).
 
 ### `POST /api/devices/pair` (no key, no token)
 Body `{"code": "482913", "hardware_id": "AA:BB:CC:DD:EE:FF"}` (`hardware_id` optional). Returns `{"device_id", "name", "token", "server_time"}`; the token is shown once. The code is single use and expires after 10 minutes; 5 wrong codes lock the IP for 15 minutes (`429 pairing_locked`); the endpoint has its own limit (`PAIR_RATE_LIMIT`, default 10/minute; `429 rate_limited`). Only hashes of codes and tokens are stored, and neither is logged. Full device-side description: `docs/README.md`.
@@ -263,7 +263,7 @@ Body: any of `name`, `kind`.
 A pump is stopped before it is removed. A sensor's stored readings are deleted with it. `404` when the id does not exist.
 
 ### `POST /api/pumps` (201) · `GET /api/pumps` · `PATCH /api/pumps/{id}`
-Create: `{"device_id", "kind": "water"|"fertilizer", "name", "flow_lpm", "zone_id"}`.
+Create: `{"device_id", "kind": "water"|"fertilizer", "name", "flow_lpm", "zone_id"}`. A `relay_esp32` device takes one pump only (`409 relay_single_pump` for a second).
 Update: any of `name`, `flow_lpm` (0 < value ≤ 1000, `null` clears it back to *estimated*), `zone_id` (moving a pump stops it first).
 Returns `{"pump_id", "device_id", "zone_id", "kind", "name", "flow_lpm", "flow_estimated", "running"}`.
 
@@ -518,3 +518,14 @@ Unknown fields, NaN/Infinity and strings are rejected. An out-of-range value ret
  "reboot": false, "sync": false, "server_time": "..."}
 ```
 Only the calling device's pumps are listed. `water` / `fertilizer` are true when any pump of that kind on the device should run. The device must switch its relays to match and stop a pump locally when `remaining_seconds` runs out, even if the server becomes unreachable. Polling this route also counts as a heartbeat. `reboot` / `sync` are one-shot flags, cleared once delivered.
+
+### `GET /api/device/pump-command` (relay boards only)
+The one command a `relay_esp32` board should follow right now. The board polls it about every 3 s; polling is also its heartbeat.
+```json
+{"command_id": "3f2a9c1e7b4d4f0f9a6d2c1b8e7f5a40", "action": "on", "duration_sec": 600, "remaining_sec": 537,
+ "pump_id": 3, "acked": false, "reason": null, "server_time": "..."}
+```
+`action` is `on` or `off`. `remaining_sec` is what is left of an `on` and is what the board runs for; `duration_sec` is the total that was granted (never more than what the pump's own safety deadline allows). An `on` that ran out, or whose pump stopped for any reason (user, emergency stop, mode change, alarm, deadline, offline, restart), is replaced by an `off` when asked, and an `on` with less than one second left is never returned. `reason` explains an `off`. A device with no pump yet gets `command_id: null`, `action: "off"`, `reason: "no_pump"`. Another kind of device gets `409 wrong_device_type`.
+
+### `POST /api/device/pump-command/ack` (relay boards only)
+Body `{"command_id": "…", "state": "applied" | "failed", "detail": "failsafe"}` (`detail` optional, `a-z 0-9 _`, up to 32). Response `{"ok": true, "command_id": "…", "acked": true, "pump_stopped": false}`. Repeating it is harmless. A confirmation can only stop a pump, never start or extend one: `failed` for the pump's current `on` command stops the pump (`pump_stopped: true`, stop reason `device_failed`; the cooldown then applies). `404 command_not_found` for an unknown id or a command of another board. The rules the board itself follows (fail-safe after 15 s of silence, 10-minute hard limit, one start per `command_id`) and the full flow: [ESP32_CONTRACT.md](ESP32_CONTRACT.md).

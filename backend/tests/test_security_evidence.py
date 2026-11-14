@@ -83,7 +83,7 @@ def test_the_inventory_is_complete_and_every_protected_route_declares_its_depend
             assert require_device_token in calls and require_api_key not in calls, (method, path)
         else:
             assert require_api_key not in calls and require_device_token not in calls, (method, path)
-    assert seen["public"] == 1 and seen["pairing"] == 1 and seen["device"] == 2 and seen["user"] >= 60, seen
+    assert seen["public"] == 1 and seen["pairing"] == 1 and seen["device"] == 4 and seen["user"] >= 60, seen
 
 
 def test_every_route_answers_401_without_the_right_credential(client):

@@ -10,7 +10,7 @@ Every verdict below points to an automated test you can run (command above).
 ## 1. العربية
 
 ### 1.1 النموذج الأمني باختصار
-- **مفتاح واحد للمستخدم** (`X-API-Key`) لكل مسارات `/api/*`، و**رمز لكل جهاز** (`X-Device-Token`) لمسارين فقط: `POST /api/device/readings` و`GET /api/device/commands`.
+- **مفتاح واحد للمستخدم** (`X-API-Key`) لكل مسارات `/api/*`، و**رمز لكل جهاز** (`X-Device-Token`) لمسارات `/api/device/*` فقط: `POST /api/device/readings` و`GET /api/device/commands`، ولألواح الريلاي (`relay_esp32`) أيضاً `GET /api/device/pump-command` و`POST /api/device/pump-command/ack`. اللوحة لا تستطيع تشغيل مضخة أو تمديد تشغيل؛ أقصى ما يفعله تأكيدها هو إيقاف المضخة (انظر `ESP32_CONTRACT.md`).
 - مساران بلا مصادقة عن قصد: `GET /health`، و`POST /api/devices/pair` (رمز الاقتران أحادي الاستعمال هو الاعتماد، وله حد معدل صارم وقفل لكل IP).
 - لا جلسات ولا كوكيز. الهوية تُستخرج من الرمز فقط، ولا تُقرأ من جسم الطلب.
 
@@ -71,7 +71,7 @@ Every verdict below points to an automated test you can run (command above).
 ## 2. English
 
 ### 2.1 Security model in short
-- **One user key** (`X-API-Key`) for every `/api/*` route, and **one token per device** (`X-Device-Token`) for exactly two routes: `POST /api/device/readings` and `GET /api/device/commands`.
+- **One user key** (`X-API-Key`) for every `/api/*` route, and **one token per device** (`X-Device-Token`) for the `/api/device/*` routes only: `POST /api/device/readings` and `GET /api/device/commands`, plus `GET /api/device/pump-command` and `POST /api/device/pump-command/ack` for relay boards (`relay_esp32`). A board cannot start a pump or extend a run; the most its confirmation can do is stop the pump (see `ESP32_CONTRACT.md`).
 - Two routes are intentionally unauthenticated: `GET /health`, and `POST /api/devices/pair` (the single-use pairing code is the credential; strict rate limit plus a per-IP lockout).
 - No sessions, no cookies. Device identity comes from the token only, never from the request body.
 

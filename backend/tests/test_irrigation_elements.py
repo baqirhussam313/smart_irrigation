@@ -517,7 +517,7 @@ def test_v8_database_migrates_to_v9_and_the_table_enforces_its_ranges(tmp_path):
     conn.close()
     db = Database(path)
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 10  # the current SCHEMA_VERSION
+        assert db.query_one("PRAGMA user_version")["user_version"] == 11  # the current SCHEMA_VERSION
         assert db.query_one("SELECT name FROM zones")["name"] == "حديقة"  # existing data is kept
         ok = "INSERT INTO irrigation_elements(zone_id, kind, geometry_json, radius_m, flow_lpm, created_at) VALUES(1, 'sprinkler', '{}', ?, ?, 't')"
         db.execute(ok, (10, 5))

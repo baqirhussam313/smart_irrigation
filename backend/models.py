@@ -18,6 +18,9 @@ WeatherScenario = Literal["mild", "hot_summer", "freezing_winter", "cool_day", "
 Scenario = Literal["none", "leak", "pump_failure", "offline", "out_of_range", "low_battery", "rain", "random"]
 IrrigationType = Literal["drip", "sprinkler", "surface"]
 SensorKind = Literal["moisture", "npk", "temperature", "water_level"]
+# "generic" = the original kind of device (polls GET /api/device/commands). "relay_esp32" = an ESP32 with ONE relay that
+# switches one pump and polls GET /api/device/pump-command instead (docs/ESP32_CONTRACT.md).
+DeviceType = Literal["generic", "relay_esp32"]
 
 # Physical limits of the sensors used in the project (capacitive moisture + RS485 NPK probe).
 MOISTURE_MIN, MOISTURE_MAX = 0.0, 100.0
@@ -101,6 +104,7 @@ class ScenarioRequest(StrictModel):
 class DeviceCreate(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     simulated: bool | None = Field(default=None, description="Mock mode only; defaults to true there")
+    device_type: DeviceType = Field(default="generic", description="relay_esp32 for a board that switches one pump through a relay")
 
 
 class DeviceUpdate(StrictModel):
@@ -109,6 +113,7 @@ class DeviceUpdate(StrictModel):
 
 class PairingCodeRequest(StrictModel):
     name: str = Field(min_length=1, max_length=80)
+    device_type: DeviceType = "generic"
 
 
 class PairRequest(StrictModel):
@@ -692,6 +697,7 @@ class DeviceInfo(BaseModel):
     device_id: str
     name: str
     simulated: bool
+    device_type: DeviceType = "generic"
     paired: bool = True
     pairing_expires_at: datetime | None = None
     online: bool
@@ -809,6 +815,34 @@ class DeviceCommands(BaseModel):
     reboot: bool
     sync: bool
     server_time: datetime
+
+
+class PumpCommandAckIn(StrictModel):
+    """The board confirms a command. `failed` means it could not (or would not) carry the command out."""
+
+    command_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    state: Literal["applied", "failed"]
+    detail: str | None = Field(default=None, min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+
+
+class PumpCommandOut(BaseModel):
+    """The one command a relay board should be following right now (GET /api/device/pump-command)."""
+
+    command_id: str | None = Field(description="Null while the device has no pump registered")
+    action: Literal["on", "off"]
+    duration_sec: int = Field(description="How long an `on` command was granted in total (0 for `off`)")
+    remaining_sec: int = Field(description="What is left of an `on` command right now; the board runs at most this long")
+    pump_id: int | None
+    acked: bool = Field(description="The server already holds the board's confirmation of this command")
+    reason: str | None = Field(default=None, description="Why an `off` was issued (emergency_stop, max_runtime, ...)")
+    server_time: datetime
+
+
+class PumpCommandAckOut(BaseModel):
+    ok: bool
+    command_id: str
+    acked: bool
+    pump_stopped: bool = Field(description="True when a `failed` confirmation made the server stop the pump")
 
 
 class IngestResult(BaseModel):

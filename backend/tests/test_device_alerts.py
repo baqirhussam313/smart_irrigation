@@ -132,11 +132,11 @@ def test_v9_migrates_to_v10_after_a_backup_and_keeps_every_reading(tmp_path):
     _v9_database(path)
     db = Database(path)
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 10
+        assert db.query_one("PRAGMA user_version")["user_version"] == 11
         row = db.query_one("SELECT * FROM readings")
         assert row["moisture"] == 40 and row["battery"] == 88 and row["battery_v"] is None
         backup = db.backup_path
-        assert backup is not None and backup.name == "irrigation_backup_v9_before_v10.db"
+        assert backup is not None and backup.name == "irrigation_backup_v9_before_v11.db"
         old = sqlite3.connect(backup)
         assert old.execute("PRAGMA user_version").fetchone()[0] == 9
         assert old.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 1
@@ -154,7 +154,7 @@ def test_a_fresh_database_needs_no_backup(tmp_path):
     db = Database(tmp_path / "new.db")
     try:
         assert db.backup_path is None
-        assert db.query_one("PRAGMA user_version")["user_version"] == 10
+        assert db.query_one("PRAGMA user_version")["user_version"] == 11
     finally:
         db.close()
 

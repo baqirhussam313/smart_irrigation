@@ -32,8 +32,10 @@ smart_irrigation/
 │   ├── weather.py       Open-Meteo client (weather + ET0) with 15 min cache
 │   ├── scanner.py       leaf-disease classifier interface, Gemini classifier, test-only mock
 │   ├── stats.py         statistics and the single water-saved calculation
+│   ├── relay.py         pump commands for relay_esp32 boards (writes commands only; never moves a pump)
 │   └── tests/           pytest suite
-└── docs/                this file and API.md
+├── firmware/            ESP32 sketches: sensor_node (3 moisture sensors) and pump_node (relay), see firmware/README.md
+└── docs/                this file, API.md, ESP32_CONTRACT.md (device contract)
 ```
 
 ---
@@ -114,6 +116,10 @@ curl -s -X POST http://localhost:8000/api/devices \n  -H "X-API-Key: <API_KEY fr
 ```
 
 The response contains `device_id`, `sensor_ids` and `token`. **The token is shown only once**: put it in the device firmware as the `X-Device-Token` header and do not store it anywhere else. The server keeps only a hash, so a lost token cannot be recovered; register a new device instead. Then add the device's pumps and create a zone (section 2b). The device sends readings to `POST /api/device/readings` and polls `GET /api/device/commands` with that header; the user key does not work on these routes.
+
+### ESP32 boards (sensor board and relay pump board)
+
+`firmware/` holds the two sketches for the real boards: `sensor_node` sends the readings of three moisture sensors every 30 s, and `pump_node` follows the server's pump command (`device_type: "relay_esp32"`) with a relay, a 15 s fail-safe and a 10-minute hard limit. Step-by-step trial: [`firmware/README.md`](../firmware/README.md). The exact routes, JSON, errors and safety rules: [`ESP32_CONTRACT.md`](ESP32_CONTRACT.md). Wi-Fi password, server address and device token live in a git-ignored `secrets.h` (copy `secrets.example.h`).
 
 Run, listening on every interface so a phone on the same Wi-Fi can reach it:
 

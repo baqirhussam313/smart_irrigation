@@ -467,7 +467,7 @@ def test_old_databases_are_upgraded_to_version_5(tmp_path):
 
     db = Database(tmp_path / "x.db")
     try:
-        assert db.query_one("PRAGMA user_version")["user_version"] == 10  # the current SCHEMA_VERSION
+        assert db.query_one("PRAGMA user_version")["user_version"] == 11  # the current SCHEMA_VERSION
         columns = {row["name"] for row in db.query("PRAGMA table_info(zones)")}
         assert {"latitude", "longitude", "location_name", "notifications_enabled"} <= columns
         assert "timing_code" in {row["name"] for row in db.query("PRAGMA table_info(decisions)")}
